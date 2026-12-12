@@ -9,6 +9,7 @@ from .corrections import (
     corrections,
     corrections_tsv,
 )
+from .flag_tuned_kcats import flag_tuned_kcats
 from .sensitivity_tuning import TunedKcatsResult, sensitivity_tuning
 from .sigma_fitter import SigmaFitterResult, fit_sigma
 
@@ -23,5 +24,6 @@ __all__ = [
     "corrections_tsv",
     "evotune",
     "fit_sigma",
+    "flag_tuned_kcats",
     "sensitivity_tuning",
 ]

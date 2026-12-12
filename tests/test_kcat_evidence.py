@@ -218,3 +218,44 @@ def test_a_method_without_result_leaves_no_old_query_file(tmp_path, monkeypatch)
     assert not stale.exists() and "src_okp_unikp__query" not in result.summary
     result = kcats_for_reactions(model, [i], okp=np.True_, measurements=_measurements_for(model), adapter=adapter)
     assert len(result.summary) == 1
+
+
+def test_flag_tuned_kcats(tmp_path):
+    from geckopy.kcat_tuning import flag_tuned_kcats
+
+    model, adapter, _ = _project(tmp_path)
+    ecs = [str(c or "") for c in model.ec.eccodes]
+    first = [ecs.index(e) for e in dict.fromkeys(ecs) if e][:3]
+    assert len(first) == 3
+    # Measurements: 6 for the first EC (highest 100); 2 for the second EC
+    # (highest 2); none for the third EC, whose class holds those of the first.
+    kcat = [10.0, 20.0, 30.0, 40.0, 50.0, 100.0, 1.0, 2.0]
+    table = pd.DataFrame({"ec": [ecs[first[0]]] * 6 + [ecs[first[1]]] * 2, "kcat": kcat})
+    table["log10_kcat"] = np.log10(table["kcat"])
+    _save(model, adapter, "src_a", [model.ec.rxns[i] for i in first[:2]], [1.0, 5.0])
+    model.ec.kcat[first] = [5000.0, 40.0, 50.0]
+    tuned = [model.ec.rxns[i] for i in first]
+    flags = flag_tuned_kcats(model, tuned, measurements=table, adapter=adapter)
+    assert list(flags["ec_rxn"]) == tuned
+    assert list(flags["fold"]) == pytest.approx([50.0, 8.0, 0.5])
+    assert list(flags["flagged"]) == [True, False, False]
+    assert list(flags["reference"]) == [100.0, 5.0, 100.0]
+    evidence = kcat_evidence(model, rxns=first, adapter=adapter).evidence
+    expected = evidence.groupby("ec_rxn")["kcat"].max().reindex(tuned).to_numpy()
+    assert flags["max_source"].to_numpy() == pytest.approx(expected, nan_ok=True)
+    assert flags["max_source"][1] >= 5.0
+    assert list(flags["max_measured"]) == [100.0, 2.0, 100.0]
+    assert list(flags["measured_level"]) == [4, 3, 3] and list(flags["n_measured"]) == [6, 2, 6]
+    flags = flag_tuned_kcats(model, tuned, fold_above=5, measurements=table, adapter=adapter)
+    assert list(flags["flagged"]) == [True, True, False]
+    # Without any evidence, nothing is flagged.
+    covered = set(kcat_evidence(model, adapter=adapter).evidence["ec_rxn"])
+    bare = [r for r in model.ec.rxns if r not in covered]
+    empty = pd.DataFrame({"ec": pd.Series(dtype=str), "kcat": pd.Series(dtype=float),
+                          "log10_kcat": pd.Series(dtype=float)})
+    if bare:
+        model.ec.kcat[model.ec.rxns.index(bare[0])] = 9.0
+        flags = flag_tuned_kcats(model, [bare[0]], measurements=empty, adapter=adapter)
+        assert np.isnan(flags["reference"][0]) and np.isnan(flags["fold"][0]) and not flags["flagged"][0]
+    with pytest.raises(ValueError, match="positive"):
+        flag_tuned_kcats(model, tuned, fold_above=0, adapter=adapter)

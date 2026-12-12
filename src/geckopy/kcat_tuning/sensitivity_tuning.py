@@ -85,6 +85,11 @@ class TunedKcatsResult:
         With ``evidence=True``, the ``summary`` table of
         :func:`~geckopy.gather_kcats.kcat_evidence` for the tuned reactions
         (``None`` otherwise).
+    flags
+        With ``flag=True``, the table of
+        :func:`~geckopy.kcat_tuning.flag_tuned_kcats`: the tuned kcat, the
+        highest kcat of any source and of the BRENDA measurements of the EC
+        number, and whether the tuned kcat is flagged (``None`` otherwise).
     """
 
     rxns: list[str] = field(default_factory=list)
@@ -98,6 +103,7 @@ class TunedKcatsResult:
     )
     source: list[str] = field(default_factory=list)
     evidence: Optional["pd.DataFrame"] = None
+    flags: Optional["pd.DataFrame"] = None
 
     def corrections(
         self,
@@ -132,6 +138,8 @@ def sensitivity_tuning(
     bio_rxn: Optional[str] = None,
     verbose: bool = True,
     evidence: bool = False,
+    flag: bool = True,
+    flag_fold: float = 10.0,
 ) -> TunedKcatsResult:
     """Iteratively bump the most-limiting kcat by ``fold_change`` until
     the model can reach ``desired_growth_rate``.
@@ -197,6 +205,15 @@ def sensitivity_tuning(
         the project gives for the tuned reactions next to the tuned kcat (see
         :func:`~geckopy.gather_kcats.kcat_evidence`). A failure to read the
         source files is logged as a warning and leaves ``evidence`` empty.
+    flag
+        Compare each tuned kcat with the kcats of all sources and the BRENDA
+        measurements of its EC number, and report the tuned kcats that lie far
+        above them (see :func:`~geckopy.kcat_tuning.flag_tuned_kcats`). A
+        failure to read the source files or the measurement table is logged as
+        a warning and skips the check.
+    flag_fold
+        A tuned kcat is flagged when it is at least this many times the highest
+        known kcat of the reaction.
 
     Returns
     -------
@@ -383,7 +400,29 @@ def sensitivity_tuning(
             result.evidence = kcat_evidence(model, tuned=result).summary
         except Exception as err:  # the tuning is done; the evidence is extra
             logger.warning("The evidence of the tuned kcats could not be read: %s", err)
+    if flag:
+        from .flag_tuned_kcats import flag_tuned_kcats
+
+        try:
+            result.flags = flag_tuned_kcats(model, result, fold_above=flag_fold)
+            _report_flags(result.flags, flag_fold)
+        except Exception as err:  # the tuning is done; the comparison is extra
+            logger.warning("The tuned kcats were not compared with the known kcats: %s", err)
     return result
+
+
+def _report_flags(flags: "pd.DataFrame", fold_above: float) -> None:
+    """Log the tuned kcats that are far above every known kcat."""
+    flagged = flags[flags["flagged"]]
+    if flagged.empty:
+        return
+    lines = [f"{len(flagged)} of {len(flags)} tuned kcats are at least {fold_above:g} times the highest kcat of "
+             f"any source or of the BRENDA measurements of their EC number, and need a closer look:"]
+    for row in flagged.head(10).itertuples():
+        lines.append(f"  {row.ec_rxn}: tuned {row.kcat:.3g}, highest known {row.reference:.3g} ({row.fold:.3g}-fold)")
+    if len(flagged) > 10:
+        lines.append(f"  and {len(flagged) - 10} more; see the flags of the result.")
+    logger.warning("\n".join(lines))
 
 
 def _first_tied(values: list[float], *, largest: bool) -> int:

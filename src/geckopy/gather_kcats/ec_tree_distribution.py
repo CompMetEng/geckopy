@@ -77,20 +77,70 @@ def _selected_brenda(model: "EcModel", rows: np.ndarray, source: str, adapter: "
     ec_rxns = [model.ec.rxns[i] for i in rows]
     kcat = np.full(len(rows), np.nan)
     substrate = [""] * len(rows)
+    ec = [""] * len(rows)
     try:
         kcat_list, _ = load_kcat_source(model, source, adapter=adapter)
     except FileNotFoundError:
-        return kcat, substrate
+        return kcat, substrate, ec
     position = {r: j for j, r in enumerate(ec_rxns)}
     use = ((kcat_list["origin"] == 1) & (kcat_list["wildcard_level"] == 0) & (kcat_list["kcat"] > 0)
            & kcat_list["rxn_id"].isin(position))
-    for rxn, value, subs in zip(kcat_list.loc[use, "rxn_id"], kcat_list.loc[use, "kcat"],
-                                kcat_list.loc[use, "substrates"]):
+    for rxn, value, subs, code in zip(kcat_list.loc[use, "rxn_id"], kcat_list.loc[use, "kcat"],
+                                      kcat_list.loc[use, "substrates"], kcat_list.loc[use, "eccode"]):
         j = position[rxn]
         if np.isnan(kcat[j]) or value > kcat[j]:
             kcat[j] = value
             substrate[j] = "; ".join(subs)
-    return kcat, substrate
+            ec[j] = code if isinstance(code, str) else ""
+    return kcat, substrate, ec
+
+
+def _reaction_substrates(model: "EcModel", ec_rxns: Sequence[str]) -> list[str]:
+    """The substrates of the model reactions of the ``model.ec`` reactions."""
+    out = []
+    for rxn in ec_rxns:
+        name = rxn[4:] if model.ec.gecko_light else rxn
+        try:
+            reaction = model.reactions.get_by_id(name)
+        except KeyError:
+            out.append("")
+            continue
+        out.append("; ".join(m.name for m, c in reaction.metabolites.items() if c < 0))
+    return out
+
+
+def _supporting_measurements(table: pd.DataFrame, kcat: np.ndarray, brenda, substrate, ec):
+    """The measurements with the EC number and substrate of the selected BRENDA
+    kcat of each row, and their summary."""
+    n_rows = len(brenda)
+    support: list[Optional[np.ndarray]] = [None] * n_rows
+    columns = {"n": np.zeros(n_rows, dtype=int), "organisms": [""] * n_rows,
+               "median": np.full(n_rows, np.nan), "max": np.full(n_rows, np.nan),
+               "aggregate": [""] * n_rows}
+    if "substrate" not in table or not len(table):
+        return support, columns
+    measured = table["ec"].astype(str) + "|" + table["substrate"].fillna("").astype(str).str.strip().str.lower()
+    groups = pd.Series(np.arange(len(table))).groupby(measured.to_numpy()).indices
+    for i in range(n_rows):
+        if np.isnan(brenda[i]) or not substrate[i]:
+            continue
+        idx = groups.get(f"{ec[i]}|{substrate[i].strip().lower()}")
+        if idx is None:
+            continue
+        support[i] = idx
+        values = kcat[idx]
+        columns["n"][i] = len(values)
+        columns["median"][i] = np.median(values)
+        columns["max"][i] = values.max()
+        names = []
+        if np.isclose(brenda[i], columns["median"][i], rtol=1e-6, atol=0):
+            names.append("median")
+        if np.isclose(brenda[i], columns["max"][i], rtol=1e-6, atol=0):
+            names.append("max")
+        columns["aggregate"][i] = " and ".join(names)
+        if "organism" in table:
+            columns["organisms"][i] = "; ".join(sorted(set(table["organism"].iloc[idx].dropna().astype(str))))
+    return support, columns
 
 
 def ec_tree_measurements(
@@ -123,6 +173,15 @@ def ec_tree_measurements(
     without such a row, or a project without the brenda source file, has no
     selected BRENDA kcat and its ``brenda`` columns are NaN.
 
+    To judge how representative the selected BRENDA kcat is, the summary also
+    gives the EC code it was found under, the substrates of the reaction in
+    the model, and the measurements of the measurement table with the same EC
+    number and substrate name (compared without case): their number,
+    organisms, median and maximum, and whether the selected kcat equals the
+    median or the maximum. The selected BRENDA kcat is an aggregate over such
+    measurements. The substrate names are compared as text, so a synonym is
+    not matched and gives no supporting measurements.
+
     Parameters
     ----------
     model
@@ -154,13 +213,20 @@ def ec_tree_measurements(
         ``summary``: one row per selected reaction, with ``ec_rxn``, ``ec`` (the
         EC number used), ``depth`` (the deepest EC level with measurements),
         ``estimate`` (the EC-tree kcat), ``brenda`` (the selected BRENDA kcat),
-        ``brenda_substrate`` and, for each level ``L`` in 4, 3 and 2,
+        ``brenda_substrate``, ``rxn_substrates`` (the substrates of the reaction
+        in the model, separated by ``; ``), ``brenda_ec`` (the EC code of the
+        selected BRENDA row), ``brenda_support_n`` (number of measurements with
+        that EC and substrate), ``brenda_support_organisms`` (their organisms),
+        ``brenda_support_median``, ``brenda_support_max`` (their kcats),
+        ``brenda_aggregate`` (``median``, ``max``, ``median and max`` or empty
+        for which of these the selected BRENDA kcat equals) and, for each level ``L`` in 4, 3 and 2,
         ``n_L`` (number of measurements), ``min_L``, ``q25_L``, ``median_L``,
         ``q75_L``, ``max_L`` (kcats in 1/s) and ``brenda_percentile_L`` (the
         percentage of the level's measurements below the selected BRENDA kcat,
         with ties counted half). ``measurements``: with ``detail``, one row per
         measurement and level, with ``ec_rxn``, ``level``, ``ec``, ``kcat``,
-        ``log10_kcat`` and the ``substrate``, ``organism`` and ``uniprot``
+        ``log10_kcat``, ``supports_selected`` (true for a measurement counted
+        in ``brenda_support_n``) and the ``substrate``, ``organism`` and ``uniprot``
         columns of the table; otherwise None.
     """
     from .evidence import _select_rows
@@ -189,10 +255,17 @@ def ec_tree_measurements(
     depth = np.array([e[2] for e in estimates], dtype=int)
     ec_used = [e[3] for e in estimates]
     estimate = np.where(depth > 0, 10.0 ** np.array([e[0] for e in estimates], dtype=float), np.nan)
-    brenda, brenda_substrate = _selected_brenda(model, rows, brenda_source, adapter)
+    brenda, brenda_substrate, brenda_ec = _selected_brenda(model, rows, brenda_source, adapter)
+    support, support_columns = _supporting_measurements(table, kcat, brenda, brenda_substrate, brenda_ec)
 
     summary = pd.DataFrame({"ec_rxn": ec_rxns, "ec": ec_used, "depth": depth, "estimate": estimate,
-                            "brenda": brenda, "brenda_substrate": brenda_substrate})
+                            "brenda": brenda, "brenda_substrate": brenda_substrate,
+                            "rxn_substrates": _reaction_substrates(model, ec_rxns), "brenda_ec": brenda_ec,
+                            "brenda_support_n": support_columns["n"],
+                            "brenda_support_organisms": support_columns["organisms"],
+                            "brenda_support_median": support_columns["median"],
+                            "brenda_support_max": support_columns["max"],
+                            "brenda_aggregate": support_columns["aggregate"]})
     members: dict[int, list[Optional[np.ndarray]]] = {}
     ec_series = table["ec"].astype(str) if len(table) else pd.Series(dtype=object)
     for level in LEVELS:
@@ -236,9 +309,14 @@ def ec_tree_measurements(
             index, rxn_of, level_of = np.concatenate(index), np.concatenate(rxn_of), np.concatenate(level_of)
         else:
             index = rxn_of = level_of = np.array([], dtype=int)
+        supports = np.zeros(len(index), dtype=bool)
+        for i in np.flatnonzero(support_columns["n"] > 0):
+            at = rxn_of == i
+            supports[at] = np.isin(index[at], support[i])
         long = pd.DataFrame({"ec_rxn": np.array(ec_rxns, dtype=object)[rxn_of], "level": level_of,
                              "ec": table["ec"].to_numpy(dtype=object)[index] if len(table) else [],
-                             "kcat": kcat[index], "log10_kcat": log10_kcat[index]})
+                             "kcat": kcat[index], "log10_kcat": log10_kcat[index],
+                             "supports_selected": supports})
         for column in ("substrate", "organism", "uniprot"):
             if column in table:
                 long[column] = table[column].to_numpy(dtype=object)[index]
@@ -326,8 +404,13 @@ def plot_kcat_distribution(
     figure = Figure(figsize=(7.5, 6.5), layout="constrained")
     axes = figure.subplots(3, 1, sharex=True)
     for ax, level in zip(axes, LEVELS):
-        ax.hist(long.loc[long["level"] == level, "log10_kcat"], bins=edges, color="0.7", edgecolor="white",
+        at_level = long["level"] == level
+        ax.hist(long.loc[at_level, "log10_kcat"], bins=edges, color="0.7", edgecolor="white",
                 label="BRENDA measurements")
+        supporting = long.loc[at_level & long["supports_selected"], "log10_kcat"]
+        if len(supporting):
+            ax.hist(supporting, bins=edges, color="#edb120", edgecolor="white",
+                    label="same EC and substrate as selected BRENDA")
         for name, value, color, style in markers:
             ax.axvline(np.log10(value), color=color, linestyle=style, linewidth=1.8, label=f"{name} ({value:.3g})")
         ec = row["ec"]
@@ -341,7 +424,14 @@ def plot_kcat_distribution(
         ax.set_xlim(edges[0], edges[-1])
     axes[0].legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), frameon=False)
     axes[-1].set_xlabel("log10 kcat (1/s)")
-    figure.suptitle(row["ec_rxn"])
+    if np.isnan(row["brenda"]):
+        info = "no selected BRENDA kcat"
+    else:
+        info = f"selected BRENDA: EC {row['brenda_ec']}, substrate {row['brenda_substrate']}"
+        if row["brenda_support_n"] > 0:
+            info += (f"; {row['brenda_support_n']} measurements ({row['brenda_support_organisms']}); "
+                     f"reaction substrates: {row['rxn_substrates']}")
+    figure.suptitle(f"{row['ec_rxn']}\n{info}", fontsize=9)
     if save_as is not None:
         figure.savefig(save_as, dpi=200)
     return figure

@@ -188,3 +188,35 @@ def test_plot(tmp_path):
     model.ec.eccodes[i] = ""
     with pytest.raises(ValueError, match="No BRENDA measurements"):
         plot_kcat_distribution(model, rxn, measurements=table, adapter=adapter)
+
+
+def test_selected_brenda_provenance(tmp_path):
+    model, adapter, _ = _project(tmp_path)
+    ec = model.ec.eccodes[0]
+    other = ".".join(ec.split(".")[:3]) + ".999"
+    table = _table([ec] * 4 + [other], [0, 1, 2, 3, np.log10(5)],
+                   substrate=["Glucose", "glucose ", "ATP", "Glucose", "Glucose"],
+                   organism=["o1", "o2", "o1", "o3", "o9"])
+    table["kcat"] = [1.0, 10.0, 100.0, 1000.0, 5.0]
+    table["log10_kcat"] = np.log10(table["kcat"])
+    kcat_list = pd.DataFrame({"rxn_id": [model.ec.rxns[0]], "kcat": [10.0], "origin": [1], "wildcard_level": [0],
+                              "substrates": [["GLUCOSE"]], "eccode": [ec]})
+    save_kcat_source(model, kcat_list, "brenda", adapter=adapter)
+    result = ec_tree_measurements(model, rxns=[0], measurements=table, detail=True, adapter=adapter)
+    s = result.summary.iloc[0]
+    assert (s["brenda_substrate"], s["brenda_ec"], s["brenda_support_n"]) == ("GLUCOSE", ec, 3)
+    assert s["brenda_support_organisms"] == "o1; o2; o3" and s["brenda_aggregate"] == "median"
+    assert (s["brenda_support_median"], s["brenda_support_max"]) == (10.0, 1000.0)
+    reaction = model.reactions.get_by_id(model.ec.rxns[0])
+    assert s["rxn_substrates"] == "; ".join(m.name for m, c in reaction.metabolites.items() if c < 0)
+    level4 = result.measurements[result.measurements["level"] == 4]
+    assert list(level4["supports_selected"]) == [True, True, False, True]
+    assert not result.measurements.loc[result.measurements["ec"] == other, "supports_selected"].any()
+    # A table without substrate or organism columns has no supporting measurements.
+    plain = ec_tree_measurements(model, rxns=[0], measurements=table.drop(columns=["substrate", "organism"]),
+                                 adapter=adapter).summary.iloc[0]
+    assert plain["brenda_support_n"] == 0 and np.isnan(plain["brenda_support_median"]) and plain["brenda_aggregate"] == ""
+    # A substrate that no measurement has.
+    kcat_list["substrates"] = [["unknown"]]
+    save_kcat_source(model, kcat_list, "brenda", adapter=adapter)
+    assert ec_tree_measurements(model, rxns=[0], measurements=table, adapter=adapter).summary["brenda_support_n"][0] == 0

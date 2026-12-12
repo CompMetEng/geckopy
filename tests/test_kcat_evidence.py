@@ -248,14 +248,18 @@ def test_flag_tuned_kcats(tmp_path):
     assert list(flags["measured_level"]) == [4, 3, 3] and list(flags["n_measured"]) == [6, 2, 6]
     flags = flag_tuned_kcats(model, tuned, fold_above=5, measurements=table, adapter=adapter)
     assert list(flags["flagged"]) == [True, True, False]
+    # Exactly fold_above times the reference is not flagged.
+    model.ec.kcat[first[0]] = 1000.0
+    flags = flag_tuned_kcats(model, tuned, measurements=table, adapter=adapter)
+    assert flags["fold"][0] == pytest.approx(10.0) and not flags["flagged"].any()
+    model.ec.kcat[first[0]] = 5000.0
+    # The sources option leaves a source file out of the reference.
+    flags = flag_tuned_kcats(model, tuned, sources=[], measurements=table, adapter=adapter)
+    assert flags["max_source"].isna().all()
     # Without any evidence, nothing is flagged.
-    covered = set(kcat_evidence(model, adapter=adapter).evidence["ec_rxn"])
-    bare = [r for r in model.ec.rxns if r not in covered]
     empty = pd.DataFrame({"ec": pd.Series(dtype=str), "kcat": pd.Series(dtype=float),
                           "log10_kcat": pd.Series(dtype=float)})
-    if bare:
-        model.ec.kcat[model.ec.rxns.index(bare[0])] = 9.0
-        flags = flag_tuned_kcats(model, [bare[0]], measurements=empty, adapter=adapter)
-        assert np.isnan(flags["reference"][0]) and np.isnan(flags["fold"][0]) and not flags["flagged"][0]
+    flags = flag_tuned_kcats(model, tuned, sources=[], measurements=empty, adapter=adapter)
+    assert flags["reference"].isna().all() and flags["fold"].isna().all() and not flags["flagged"].any()
     with pytest.raises(ValueError, match="positive"):
         flag_tuned_kcats(model, tuned, fold_above=0, adapter=adapter)

@@ -105,7 +105,8 @@ def _reaction_substrates(model: "EcModel", ec_rxns: Sequence[str]) -> list[str]:
         except KeyError:
             out.append("")
             continue
-        out.append("; ".join(m.name for m, c in reaction.metabolites.items() if c < 0))
+        out.append("; ".join(m.name for m, c in reaction.metabolites.items()
+                             if c < 0 and not m.id.startswith("prot_")))
     return out
 
 
@@ -119,14 +120,17 @@ def _supporting_measurements(table: pd.DataFrame, kcat: np.ndarray, brenda, subs
                "aggregate": [""] * n_rows}
     if "substrate" not in table or not len(table):
         return support, columns
-    measured = table["ec"].astype(str) + "|" + table["substrate"].fillna("").astype(str).str.strip().str.lower()
+    measured = (table["ec"].astype(str).str.strip() + "|"
+                + table["substrate"].fillna("").astype(str).str.strip().str.lower())
     groups = pd.Series(np.arange(len(table))).groupby(measured.to_numpy()).indices
     for i in range(n_rows):
         if np.isnan(brenda[i]) or not substrate[i]:
             continue
-        idx = groups.get(f"{ec[i]}|{substrate[i].strip().lower()}")
-        if idx is None:
+        keys = [f"{e.strip()}|{s.strip().lower()}" for e in ec[i].split(";") for s in substrate[i].split(";")]
+        found = [groups[key] for key in keys if key in groups]
+        if not found:
             continue
+        idx = np.unique(np.concatenate(found))
         support[i] = idx
         values = kcat[idx]
         columns["n"][i] = len(values)
@@ -176,10 +180,14 @@ def ec_tree_measurements(
     To judge how representative the selected BRENDA kcat is, the summary also
     gives the EC code it was found under, the substrates of the reaction in
     the model, and the measurements of the measurement table with the same EC
-    number and substrate name (compared without case): their number,
-    organisms, median and maximum, and whether the selected kcat equals the
-    median or the maximum. The selected BRENDA kcat is an aggregate over such
-    measurements. The substrate names are compared as text, so a synonym is
+    number and one of the same substrates (names compared without case): their
+    number, organisms, median and maximum, and whether the selected kcat
+    equals the median or the maximum. The measurements come from all
+    organisms, while a selected BRENDA kcat is the value of the model
+    organism, and it is divided by the stoichiometric coefficient of its
+    substrate, so the selected kcat need not equal any of them. A BRENDA row
+    with several substrates or EC codes (separated by ``;``) is matched on
+    each of them. The substrate names are compared as text, so a synonym is
     not matched and gives no supporting measurements.
 
     Parameters
@@ -214,7 +222,8 @@ def ec_tree_measurements(
         EC number used), ``depth`` (the deepest EC level with measurements),
         ``estimate`` (the EC-tree kcat), ``brenda`` (the selected BRENDA kcat),
         ``brenda_substrate``, ``rxn_substrates`` (the substrates of the reaction
-        in the model, separated by ``; ``), ``brenda_ec`` (the EC code of the
+        in the model without the protein metabolites, separated by ``; ``),
+        ``brenda_ec`` (the EC code of the
         selected BRENDA row), ``brenda_support_n`` (number of measurements with
         that EC and substrate), ``brenda_support_organisms`` (their organisms),
         ``brenda_support_median``, ``brenda_support_max`` (their kcats),

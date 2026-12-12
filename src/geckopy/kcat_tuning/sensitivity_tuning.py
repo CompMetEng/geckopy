@@ -208,12 +208,14 @@ def sensitivity_tuning(
     flag
         Compare each tuned kcat with the kcats of all sources and the BRENDA
         measurements of its EC number, and report the tuned kcats that lie far
-        above them (see :func:`~geckopy.kcat_tuning.flag_tuned_kcats`). A
-        failure to read the source files or the measurement table is logged as
-        a warning and skips the check.
+        above them (see :func:`~geckopy.kcat_tuning.flag_tuned_kcats`). The
+        sources are all files in ``data/kcats``; a missing measurement table
+        leaves the sources as the only reference. A failure to read the source
+        files is logged as a warning and skips the check.
     flag_fold
-        A tuned kcat is flagged when it is at least this many times the highest
-        known kcat of the reaction.
+        A tuned kcat is flagged when it is more than this many times the
+        highest known kcat of the reaction. One tuning step by the default
+        ``fold_change`` from the highest known kcat is not flagged.
 
     Returns
     -------
@@ -416,7 +418,7 @@ def _report_flags(flags: "pd.DataFrame", fold_above: float) -> None:
     flagged = flags[flags["flagged"]]
     if flagged.empty:
         return
-    lines = [f"{len(flagged)} of {len(flags)} tuned kcats are at least {fold_above:g} times the highest kcat of "
+    lines = [f"{len(flagged)} of {len(flags)} tuned kcats are more than {fold_above:g} times the highest kcat of "
              f"any source or of the BRENDA measurements of their EC number, and need a closer look:"]
     for row in flagged.head(10).itertuples():
         lines.append(f"  {row.ec_rxn}: tuned {row.kcat:.3g}, highest known {row.reference:.3g} ({row.fold:.3g}-fold)")

@@ -209,6 +209,18 @@ def test_selected_brenda_provenance(tmp_path):
     assert (s["brenda_support_median"], s["brenda_support_max"]) == (10.0, 1000.0)
     reaction = model.reactions.get_by_id(model.ec.rxns[0])
     assert s["rxn_substrates"] == "; ".join(m.name for m, c in reaction.metabolites.items() if c < 0)
+    # Protein metabolites are not substrates of the reaction.
+    import cobra
+
+    reaction.add_metabolites({cobra.Metabolite("prot_TEST", name="prot_TEST"): -1})
+    with_protein = ec_tree_measurements(model, rxns=[0], measurements=table, adapter=adapter).summary.iloc[0]
+    assert with_protein["rxn_substrates"] == s["rxn_substrates"]
+    # Several substrates and EC codes: each of them is matched.
+    several = kcat_list.assign(substrates=[["unknown", "GLUCOSE"]], eccode=[f"1.9.9.9;{ec}"])
+    save_kcat_source(model, several, "brenda", adapter=adapter)
+    got = ec_tree_measurements(model, rxns=[0], measurements=table, adapter=adapter).summary.iloc[0]
+    assert got["brenda_support_n"] == 3
+    save_kcat_source(model, kcat_list, "brenda", adapter=adapter)
     level4 = result.measurements[result.measurements["level"] == 4]
     assert list(level4["supports_selected"]) == [True, True, False, True]
     assert not result.measurements.loc[result.measurements["ec"] == other, "supports_selected"].any()

@@ -172,6 +172,8 @@ def ec_tree_measurements(
     ec_rxns = [model.ec.rxns[i] for i in rows]
     if k is None:
         k = _ec_tree_k(adapter)
+    if not k > 0:
+        raise ValueError("k must be a positive number")
     if measurements is None:
         measurements = (_measurements(adapter) if n_rows
                         else pd.DataFrame({"ec": pd.Series(dtype=str), "log10_kcat": pd.Series(dtype=float)}))
@@ -201,7 +203,8 @@ def ec_tree_measurements(
             order = np.argsort(codes, kind="stable")
             bounds = np.searchsorted(codes[order], np.arange(len(uniques) + 1))
             position = {u: j for j, u in enumerate(uniques)}
-            wanted = [position.get(".".join(e.split(".")[:level]), -1) if e else -1 for e in ec_used]
+            wanted = [position.get(e if level == 4 else ".".join(e.split(".")[:level]), -1) if e else -1
+                      for e in ec_used]
         else:
             wanted = [-1] * n_rows
         members[level] = [None] * n_rows
@@ -328,7 +331,7 @@ def plot_kcat_distribution(
         for name, value, color, style in markers:
             ax.axvline(np.log10(value), color=color, linestyle=style, linewidth=1.8, label=f"{name} ({value:.3g})")
         ec = row["ec"]
-        label = ec if level == 4 else ".".join(ec.split(".")[:level]) + ".-"
+        label = ec if level == 4 or level > len(ec.split(".")) else ".".join(ec.split(".")[:level]) + ".-"
         ax.set_title(f"{names[level]}: {label}, n = {int(row[f'n_{level}'])}", fontsize=10)
         ax.set_ylabel("measurements")
         percentile = row[f"brenda_percentile_{level}"]

@@ -7,7 +7,7 @@ from .kcat_assignment import assign_kcats, collect_kcats, update_kcat_sources
 from .homologs import kcats_from_homologs
 from .kcat_sources import ec_rxn_keys, load_kcat_source, read_kcat_source, save_kcat_source
 from .kcat_source_format import KcatSource, format_kcat_source, parse_kcat_source
-from .ec_tree_measurements import EcTreeMeasurements, ec_tree_measurements, plot_kcat_distribution
+from .ec_tree_distribution import EcTreeMeasurements, ec_tree_measurements, plot_kcat_distribution
 from .evidence import KcatEvidence, kcat_evidence, kcats_for_reactions
 from .kcats_from import kcats_from_brenda, kcats_from_dlkcat, kcats_from_ec_tree, kcats_from_okp
 from .get_standard_kcat import assign_standard_kcat

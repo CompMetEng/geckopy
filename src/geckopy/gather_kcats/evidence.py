@@ -164,8 +164,8 @@ def kcat_evidence(
         without a positive prior), ``origin``, ``enzymes``, ``eccodes`` and
         one column ``src_<source>`` per source, in alphabetical order of the source names (characters other than letters, digits and
         ``_`` in the source name become ``_``) with the median kcat of that
-        source (NaN without one), and the ``ectree_`` columns with
-        ``ec_tree_distribution``. ``rows``: the selected indices of
+        source (NaN without one), and with ``ec_tree_distribution`` the columns
+        ``ectree_n``, ``ectree_q25``, ``ectree_q75`` and ``brenda_percentile``. ``rows``: the selected indices of
         ``model.ec.rxns``. A conventional reaction name in ``rxns`` or
         ``tuned`` selects every isozyme row of the reaction, as ``tuned``
         names the reactions of a light ecModel by their conventional name.
@@ -261,7 +261,7 @@ def kcat_evidence(
     for name in sorted(sources, key=str.lower):
         summary[f"src_{re.sub(r'[^0-9A-Za-z_]', '_', name)}"] = [medians.get((name, r), np.nan) for r in ec_rxns]
     if ec_tree_distribution:
-        from .ec_tree_measurements import ec_tree_measurements
+        from .ec_tree_distribution import ec_tree_measurements
 
         dist = ec_tree_measurements(model, rxns=rows, measurements=measurements, adapter=adapter).summary
         summary["ectree_n"] = dist["n_4"].to_numpy()

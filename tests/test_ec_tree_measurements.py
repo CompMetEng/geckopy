@@ -78,6 +78,21 @@ def test_distribution_of_a_reaction(tmp_path):
     assert np.isnan(s["brenda"][0]) and np.isnan(s["brenda_percentile_4"][0]) and s["n_4"][0] == 5
     with pytest.raises(ValueError, match="Not reactions"):
         ec_tree_measurements(model, rxns=["nope"], measurements=table, adapter=adapter)
+    with pytest.raises(ValueError, match="positive"):
+        ec_tree_measurements(model, rxns=[], k=0, adapter=adapter)
+
+
+def test_odd_ec_numbers(tmp_path):
+    model, adapter, _ = _project(tmp_path)
+    table = _table(["1.1.1.1.1"] * 3 + ["1.1.1.1"] * 2 + ["1.1.2.1"], range(6))
+    for codes in ("1.1.1.1.1", ["1.1.1.1", "9.9.9.9"], "1.1"):
+        model.ec.eccodes[0] = codes
+        s = ec_tree_measurements(model, rxns=[0], measurements=table, adapter=adapter).summary.iloc[0]
+        value, n, depth, ec = ECTree(table, k=5).estimate(codes)
+        # The distribution holds the measurements that the estimate uses.
+        assert (s["ec"], s["depth"], s["n_4"]) == (ec, depth, n)
+        assert s["estimate"] == pytest.approx(10 ** value)
+    assert s["n_3"] == 0 and s["n_2"] == 6
 
 
 def test_ties_and_alignment(tmp_path):
@@ -153,6 +168,10 @@ def test_plot(tmp_path):
     figure = plot_kcat_distribution(model, rxn, measurements=table, sources=["brenda"], save_as=out,
                                     adapter=adapter)
     assert out.is_file() and len(figure.axes) == 3
+    lines = {line.get_label().split(" (")[0]: line.get_xdata()[0] for line in figure.axes[0].lines}
+    assert lines["current kcat"] == pytest.approx(np.log10(7)) and lines["before tuning"] == pytest.approx(np.log10(3))
+    assert lines["selected BRENDA"] == pytest.approx(np.log10(5))
+    assert any("selected BRENDA at percentile" in t.get_text() for t in figure.axes[0].texts)
     labels = [line.get_label() for line in figure.axes[0].lines]
     assert [lab.split(" (")[0] for lab in labels] == [
         "selected BRENDA", "EC-tree estimate", "current kcat", "before tuning", "brenda"]

@@ -7,6 +7,7 @@ from .kcat_assignment import assign_kcats, collect_kcats, update_kcat_sources
 from .homologs import kcats_from_homologs
 from .kcat_sources import ec_rxn_keys, load_kcat_source, read_kcat_source, save_kcat_source
 from .kcat_source_format import KcatSource, format_kcat_source, parse_kcat_source
+from .ec_tree_measurements import EcTreeMeasurements, ec_tree_measurements, plot_kcat_distribution
 from .evidence import KcatEvidence, kcat_evidence, kcats_for_reactions
 from .kcats_from import kcats_from_brenda, kcats_from_dlkcat, kcats_from_ec_tree, kcats_from_okp
 from .get_standard_kcat import assign_standard_kcat
@@ -22,6 +23,7 @@ from .write_dlkcat_input import extract_enzyme_substrate_pairs
 
 __all__ = [
     "EcStats",
+    "EcTreeMeasurements",
     "KcatSource",
     "OKPClient",
     "OKPError",
@@ -30,6 +32,7 @@ __all__ = [
     "assign_standard_kcat",
     "collect_kcats",
     "ec_rxn_keys",
+    "ec_tree_measurements",
     "ec_stats_from_brenda",
     "extract_enzyme_substrate_pairs",
     "format_kcat_source",
@@ -46,6 +49,7 @@ __all__ = [
     "merge_kcats",
     "normalize_source",
     "parse_kcat_source",
+    "plot_kcat_distribution",
     "read_kcat_source",
     "remove_standard_kcat",
     "review_assignment",

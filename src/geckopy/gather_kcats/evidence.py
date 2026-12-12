@@ -99,6 +99,7 @@ def kcat_evidence(
     tuned=None,
     sources: Optional[Sequence[str]] = None,
     compute: Sequence[str] = (),
+    ec_tree_distribution: bool = False,
     measurements: Optional[pd.DataFrame] = None,
     save_as: Optional[str | Path] = None,
     adapter: Optional["ModelAdapter"] = None,
@@ -136,9 +137,16 @@ def kcat_evidence(
         supported. The computed estimate replaces a source file of the same
         name, so it follows ``measurements`` and ``[kcat_sources.ec_tree] k``
         of the adapter (default 5) and is not outdated.
+    ec_tree_distribution
+        Add the columns ``ectree_n``, ``ectree_q25``, ``ectree_q75`` and
+        ``brenda_percentile`` to ``summary``: the number, lower quartile and
+        upper quartile of the BRENDA measurements of the reaction's EC number,
+        and the percentage of them below the selected BRENDA kcat (see
+        :func:`~geckopy.gather_kcats.ec_tree_measurements`, which gives the
+        measurements and the 2-digit and 3-digit class levels).
     measurements
-        BRENDA measurement table for the EC-tree estimate (default: the
-        adapter's table).
+        BRENDA measurement table for the EC-tree estimate and distribution
+        (default: the adapter's table).
     save_as
         Path of a tab-separated file to write ``summary`` to.
     adapter
@@ -156,7 +164,8 @@ def kcat_evidence(
         without a positive prior), ``origin``, ``enzymes``, ``eccodes`` and
         one column ``src_<source>`` per source, in alphabetical order of the source names (characters other than letters, digits and
         ``_`` in the source name become ``_``) with the median kcat of that
-        source (NaN without one). ``rows``: the selected indices of
+        source (NaN without one), and the ``ectree_`` columns with
+        ``ec_tree_distribution``. ``rows``: the selected indices of
         ``model.ec.rxns``. A conventional reaction name in ``rxns`` or
         ``tuned`` selects every isozyme row of the reaction, as ``tuned``
         names the reactions of a light ecModel by their conventional name.
@@ -170,6 +179,10 @@ def kcat_evidence(
     adapter = _adapter(model, adapter, "kcat_evidence needs params.path")
     rows = _select_rows(model, rxns, enzymes, tuned)
     ec_rxns = [model.ec.rxns[i] for i in rows]
+    if measurements is None and len(rows) and (ec_tree_distribution or "ec_tree" in compute):
+        from .kcats_from import _measurements
+
+        measurements = _measurements(adapter)
 
     explicit = sources is not None
     if sources is None:
@@ -247,6 +260,14 @@ def kcat_evidence(
     medians = evidence.groupby(["source", "ec_rxn"])["kcat"].median()
     for name in sorted(sources, key=str.lower):
         summary[f"src_{re.sub(r'[^0-9A-Za-z_]', '_', name)}"] = [medians.get((name, r), np.nan) for r in ec_rxns]
+    if ec_tree_distribution:
+        from .ec_tree_measurements import ec_tree_measurements
+
+        dist = ec_tree_measurements(model, rxns=rows, measurements=measurements, adapter=adapter).summary
+        summary["ectree_n"] = dist["n_4"].to_numpy()
+        summary["ectree_q25"] = dist["q25_4"].to_numpy()
+        summary["ectree_q75"] = dist["q75_4"].to_numpy()
+        summary["brenda_percentile"] = dist["brenda_percentile_4"].to_numpy()
     if save_as is not None:
         summary.to_csv(save_as, sep="\t", index=False)
     return KcatEvidence(evidence, summary, rows)

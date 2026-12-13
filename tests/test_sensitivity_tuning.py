@@ -371,3 +371,165 @@ def test_first_tied_takes_the_first_value_within_the_tolerance():
     assert _first_tied([3.0 - 1e-12, 3.0, 1.0], largest=True) == 0
     assert _first_tied([-1.0, -3.0, -3.0, -2.0], largest=False) == 1
     assert _first_tied([-2.0, -3.0], largest=False) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Constraints: zero_flux, max_flux, condition
+# --------------------------------------------------------------------------- #
+
+def _with_bypass(model: EcModel) -> EcModel:
+    """Add RB, a route without enzyme from A_c to the biomass metabolite."""
+    rb = cobra.Reaction("RB")
+    rb.add_metabolites({model.metabolites.A_c: -1.0, model.metabolites.bio_met: 1.0})
+    rb.lower_bound, rb.upper_bound = 0.0, 1000.0
+    model.add_reactions([rb])
+    return model
+
+
+def _flux_data(gr_rate: float, biomass_flux: float):
+    from raven_toolbox.experiments import ExperimentData, FluxData
+
+    flux_data = FluxData(
+        conds=["A"], p_tot=np.array([np.nan]), gr_rate=np.array([gr_rate]),
+        exch_fluxes=np.array([[-500.0, biomass_flux]]), exch_mets=["A", "biomass"],
+        exch_rxn_ids=["EX_A", "biomass"], weight=np.array([1.0]),
+    )
+    return ExperimentData(flux_data=flux_data, zero_flux=["RB"])
+
+
+def _bounds(model):
+    return {r.id: (r.lower_bound, r.upper_bound) for r in model.reactions}
+
+
+def test_zero_flux_is_tuned_around(tmp_path):
+    """RB bypasses the enzyme-limited R. With RB at zero, growth is limited by the
+    kcat of R, which the tuning raises; the bounds are removed afterwards."""
+    adapter = _adapter(tmp_path, gr_exp=300.0)
+    model = _with_bypass(_build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0))
+    before = _bounds(model)
+    assert sensitivity_tuning(model, flag=False, verbose=False).rxns == []
+    assert float(model.ec.kcat[0]) == 1.0
+    result = sensitivity_tuning(model, zero_flux=["RB"], flag=False, verbose=False)
+    assert result.rxns == ["R"]
+    assert model.ec.kcat[0] == pytest.approx(10.0)
+    assert result.reached and result.growth >= 300.0
+    assert list(result.constraints["rxn"]) == ["RB"]
+    assert list(result.constraints["ub"]) == [0.0]
+    assert _bounds(model) == before
+    model.reactions.RB.upper_bound = 0.0
+    assert model.slim_optimize() >= 300.0
+
+
+def test_max_flux_limits_a_flux(tmp_path):
+    adapter = _adapter(tmp_path, gr_exp=300.0)
+    model = _with_bypass(_build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0))
+    result = sensitivity_tuning(model, max_flux={"RB": 0.0}, flag=False, verbose=False)
+    assert result.rxns == ["R"]
+    assert list(result.constraints["ub"]) == [0.0]
+    # A cap below the target growth rate is not reached.
+    model = _with_bypass(_build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0))
+    capped = sensitivity_tuning(
+        model, desired_growth_rate=1000.0, max_flux={"biomass": 20.0}, flag=False, verbose=False,
+    )
+    assert not capped.reached
+    assert capped.growth == pytest.approx(20.0)
+    with pytest.raises(ValueError, match="not in the model"):
+        sensitivity_tuning(model, zero_flux=["nope"], flag=False, verbose=False)
+    with pytest.raises(ValueError, match="below its lower bound"):
+        sensitivity_tuning(model, max_flux={"R": -1.0}, flag=False, verbose=False)
+
+
+def test_split_reactions_are_bound_in_all_pieces(tmp_path):
+    adapter = _adapter(tmp_path, gr_exp=1.0)
+    model = _build_toy(adapter)
+    for suffix in ("_REV", "_EXP_1", "_EXP_2"):
+        rxn = cobra.Reaction("RS" + suffix)
+        rxn.add_metabolites({model.metabolites.A_c: -1.0, model.metabolites.bio_met: 1.0})
+        rxn.lower_bound, rxn.upper_bound = 0.0, 1000.0
+        model.add_reactions([rxn])
+    result = sensitivity_tuning(model, zero_flux=["RS"], flag=False, verbose=False)
+    assert sorted(result.constraints["rxn"]) == ["RS_EXP_1", "RS_EXP_2", "RS_REV"]
+    with pytest.raises(ValueError, match="split into several"):
+        sensitivity_tuning(model, max_flux={"RS": 1.0}, flag=False, verbose=False)
+
+
+def test_condition_of_the_flux_data(tmp_path):
+    """The uptake of the carbon source is limited to 500, the export 'biomass' to the
+    measured 60, and RB (zero flux of the data) to zero. The growth rate of the
+    condition is the target."""
+    adapter = _adapter(tmp_path, gr_exp=1.0)
+    data = _flux_data(50.0, 60.0)
+    model = _with_bypass(_build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0))
+    before = _bounds(model)
+    result = sensitivity_tuning(model, condition=0, experiment_data=data, flag=False, verbose=False)
+    assert result.rxns == ["R"] and result.reached
+    assert result.growth >= 50.0
+    constraints = result.constraints.set_index("rxn")
+    assert set(constraints.index) == {"EX_A", "RB", "biomass"}
+    assert constraints.loc["EX_A", "lb"] == -500.0
+    assert constraints.loc["biomass", "ub"] == 60.0
+    assert _bounds(model) == before
+
+    model = _with_bypass(_build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0))
+    loose = sensitivity_tuning(
+        model, condition=0, experiment_data=data, bound_tolerance=0.1, flag=False, verbose=False,
+    )
+    assert loose.constraints.set_index("rxn").loc["biomass", "ub"] == pytest.approx(66.0)
+    none = sensitivity_tuning(model, condition=0, experiment_data=data, zero_flux=[], flag=False, verbose=False)
+    assert none.rxns == [] and "RB" not in set(none.constraints["rxn"])
+    unreachable = sensitivity_tuning(
+        model, condition=0, experiment_data=_flux_data(80.0, 60.0), flag=False, verbose=False,
+    )
+    assert not unreachable.reached and unreachable.growth == pytest.approx(60.0)
+    explicit = sensitivity_tuning(
+        model, condition=0, experiment_data=data, desired_growth_rate=30.0, flag=False, verbose=False,
+    )
+    assert explicit.reached
+
+
+def test_condition_errors(tmp_path):
+    from raven_toolbox.experiments import ExperimentData
+
+    adapter = _adapter(tmp_path, gr_exp=1.0)
+    model = _with_bypass(_build_toy(adapter))
+    data = _flux_data(50.0, 60.0)
+    for index in (1, -1):
+        with pytest.raises(ValueError, match="index"):
+            sensitivity_tuning(model, condition=index, experiment_data=data, flag=False, verbose=False)
+    data.flux_data.weight = np.array([0.0])
+    with pytest.raises(ValueError, match="weight 0"):
+        sensitivity_tuning(model, condition=0, experiment_data=data, flag=False, verbose=False)
+    with pytest.raises(ValueError, match="flux_data"):
+        sensitivity_tuning(model, condition=0, experiment_data=ExperimentData(), flag=False, verbose=False)
+
+
+def test_condition_applies_the_anaerobic_and_protein_changes(tmp_path):
+    from raven_toolbox.experiments import ExperimentData, FluxData
+
+    adapter = _adapter(tmp_path, gr_exp=1.0)
+    model = _with_bypass(_build_toy(adapter))
+    seen = {}
+    data = ExperimentData(flux_data=FluxData(
+        conds=["A"], p_tot=np.array([0.4]), gr_rate=np.array([1.0]),
+        exch_fluxes=np.array([[-500.0, 0.0]]), exch_mets=["A", "oxygen"],
+        exch_rxn_ids=["EX_A", "RB"],
+    ))
+    sensitivity_tuning(
+        model, condition=0, experiment_data=data, flag=False, verbose=False,
+        make_anaerobic=lambda m: seen.update(anaerobic=True),
+        change_protein_biomass=lambda m, p: seen.update(p_tot=p),
+    )
+    assert seen == {"anaerobic": True, "p_tot": 0.4}
+
+    # What the two functions change in the model is undone when tuning ends.
+    before = _bounds(model)
+    biomass_before = dict(model.reactions.biomass.metabolites)
+
+    def change(m, p_tot):
+        m.reactions.biomass.add_metabolites({m.metabolites.bio_met: -0.5})
+        m.reactions.RB.upper_bound = 3.0
+
+    sensitivity_tuning(model, condition=0, experiment_data=data, flag=False, verbose=False,
+                       change_protein_biomass=change)
+    assert dict(model.reactions.biomass.metabolites) == biomass_before
+    assert _bounds(model) == before

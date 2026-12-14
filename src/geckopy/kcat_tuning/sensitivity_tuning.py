@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Callable, Mapping, Optional, Sequence
 import numpy as np
 
 from raven_toolbox.utils.solver import optimize_model
+from ..utilities.solver_check import warn_on_glpk
 from ..ec_model.constants import (
     POOL_ID,
     PROT_PREFIX,
@@ -144,6 +145,7 @@ class TunedKcatsResult:
         )
 
 
+@warn_on_glpk
 def sensitivity_tuning(
     model: "EcModel",
     *,
@@ -217,9 +219,9 @@ def sensitivity_tuning(
         IDs of reactions whose flux is bound to zero in both directions while
         tuning, for example ``["EX_etoh"]`` for no ethanol production. A
         reaction that the ecModel has split into ``_REV`` or ``_EXP_`` reactions
-        is bound in all of them. With ``condition``, the default is the reactions
-        of ``experiment_data.zero_flux`` except the carbon source of the
-        condition; ``[]`` leaves them out.
+        is bound in all of them. ``None`` and ``[]`` apply no zero-flux bounds,
+        also with ``condition``. To use the reactions of ``zeroFlux.tsv``, pass
+        ``experiment_data.zero_flux``.
     max_flux
         Upper bounds of fluxes while tuning, as a mapping from reaction ID to
         the highest flux (mmol/gDW/h). A reaction that the ecModel has split into
@@ -430,12 +432,10 @@ def _constrain(
             from raven_toolbox.experiments import load_experiment_data
 
             experiment_data = load_experiment_data(Path(adapter.params.path) / "data")
-        carbon, growth = _apply_condition(
+        _, growth = _apply_condition(
             model, experiment_data.flux_data, condition, bound_tolerance,
             make_anaerobic, change_protein_biomass,
         )
-        if zero is None:
-            zero = [r for r in experiment_data.zero_flux if r != carbon]
     for rxn in _find_reactions(model, zero or []):
         rxn.bounds = (0.0, 0.0)
     for rxn_id, upper in (max_flux or {}).items():

@@ -455,13 +455,15 @@ def test_split_reactions_are_bound_in_all_pieces(tmp_path):
 
 def test_condition_of_the_flux_data(tmp_path):
     """The uptake of the carbon source is limited to 500, the export 'biomass' to the
-    measured 60, and RB (zero flux of the data) to zero. The growth rate of the
-    condition is the target."""
+    measured 60, and RB (zero flux of the data) to zero when zero_flux names it. The
+    growth rate of the condition is the target."""
     adapter = _adapter(tmp_path, gr_exp=1.0)
     data = _flux_data(50.0, 60.0)
     model = _with_bypass(_build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0))
     before = _bounds(model)
-    result = sensitivity_tuning(model, condition=0, experiment_data=data, flag=False, verbose=False)
+    result = sensitivity_tuning(
+        model, condition=0, experiment_data=data, zero_flux=data.zero_flux, flag=False, verbose=False,
+    )
     assert result.rxns == ["R"] and result.reached
     assert result.growth >= 50.0
     constraints = result.constraints.set_index("rxn")
@@ -475,7 +477,7 @@ def test_condition_of_the_flux_data(tmp_path):
         model, condition=0, experiment_data=data, bound_tolerance=0.1, flag=False, verbose=False,
     )
     assert loose.constraints.set_index("rxn").loc["biomass", "ub"] == pytest.approx(66.0)
-    none = sensitivity_tuning(model, condition=0, experiment_data=data, zero_flux=[], flag=False, verbose=False)
+    none = sensitivity_tuning(model, condition=0, experiment_data=data, flag=False, verbose=False)
     assert none.rxns == [] and "RB" not in set(none.constraints["rxn"])
     unreachable = sensitivity_tuning(
         model, condition=0, experiment_data=_flux_data(80.0, 60.0), flag=False, verbose=False,

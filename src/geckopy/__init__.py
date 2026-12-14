@@ -37,6 +37,9 @@ try:
 except PackageNotFoundError:  # running from a source tree without an install
     __version__ = "0.0.0+unknown"
 
+# Solver
+from geckopy.utilities.solver_check import prefer_gurobi as _prefer_gurobi
+
 # Adapter
 from geckopy.adapter import ModelAdapter, ModelParameters, show_adapter_params
 
@@ -279,3 +282,5 @@ __all__ = [
     "report_enzyme_usage",
     "save_ec_model",
 ]
+
+_prefer_gurobi()

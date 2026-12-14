@@ -35,6 +35,7 @@ import pandas as pd
 from cobra.util import ProcessPool
 
 from raven_toolbox.utils.solver import optimize_model
+from .solver_check import warn_on_glpk
 from ..ec_model.constants import canonicalize_rxn_id
 
 try:
@@ -88,6 +89,7 @@ def _fva_step(arg):
 # Public entry point
 # --------------------------------------------------------------------------- #
 
+@warn_on_glpk
 def ec_fva(
     ec_model: "EcModel",
     model: "cobra.Model",

@@ -41,6 +41,8 @@ dependencies = [
     # any model with a reaction<->metabolite reference cycle -- i.e. any real
     # cobra model. Fixed upstream by deleting that override.
     "cobra>=0.31.1",
+    # <1.9: optlang 1.9 ships no Gurobi interface, so cobra offers only GLPK and scipy.
+    "optlang<1.9",
     "numpy>=1.21",
     "pandas>=2",
     "pydantic>=2",

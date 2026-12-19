@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+
+* `ec_fseof` imports `FSEOFResult` and `fseof` from `raven_toolbox.analysis`, not from the module `raven_toolbox.analysis.fseof`, which raven-toolbox renames `raven_toolbox.analysis.flux_scanning`. The import works with raven-toolbox 3.0.0b3 and later, so the requirement does not change.
+
 ## 4.0.0b3 (2026-11-23)
 
 Third beta of geckopy 4. The main changes are the move of the experiment functions to raven-toolbox, stricter checks of `model_adapter.toml`, source groups for evotune and the GPL-3.0 licence. Changes below are relative to 4.0.0b2, and geckopy 4.0.0b3 requires raven-toolbox 3.0.0b3.

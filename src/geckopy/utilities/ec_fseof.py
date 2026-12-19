@@ -1,6 +1,6 @@
 """Flux-Scanning with Enforced Objective Function for an ecModel.
 
-Thin wrapper around :func:`raven_toolbox.analysis.fseof.fseof` that adds
+Thin wrapper around :func:`raven_toolbox.analysis.fseof` that adds
 ec-specific concerns on top of raven's general-purpose FSEOF:
 
 - resolves the biomass reaction from ``model.adapter`` when not passed
@@ -30,10 +30,10 @@ The selection method and output shape come from raven-toolbox: each
 reaction's flux is regressed against the enforced product flux across
 the scan, and a reaction is a target if its flux is not constant across
 the scan and ``|correlation| >= correlation_threshold``. See
-:class:`raven_toolbox.analysis.fseof.FSEOFResult` for the output schema.
+:class:`raven_toolbox.analysis.FSEOFResult` for the output schema.
 
 Ported from GECKO MATLAB: ``src/flux_analysis/ecFSEOF.m``,
-re-designed around :func:`raven_toolbox.analysis.fseof.fseof`.
+re-designed around :func:`raven_toolbox.analysis.fseof`.
 
 Callers who want the result tables on disk can call
 ``result.targets.to_csv(...)`` themselves. Targets come back as one table,
@@ -50,7 +50,7 @@ import numpy as np
 import pandas as pd
 from cobra.exceptions import OptimizationError
 from cobra.flux_analysis import pfba
-from raven_toolbox.analysis.fseof import FSEOFResult, fseof
+from raven_toolbox.analysis import FSEOFResult, fseof
 from raven_toolbox.utils.solver import optimize_model
 
 if TYPE_CHECKING:
@@ -160,7 +160,7 @@ def ec_fseof(
         name occurs more than once among its metabolites, not counting
         the ``prot_*`` ones. A caller that takes the top N rows gets the
         top reaction targets, then transport targets. See
-        :class:`raven_toolbox.analysis.fseof.FSEOFResult` for the full
+        :class:`raven_toolbox.analysis.FSEOFResult` for the full
         field list (``scan``, ``enforced``, ``targets``, plus the
         ``amplification`` / ``knockout`` properties).
 

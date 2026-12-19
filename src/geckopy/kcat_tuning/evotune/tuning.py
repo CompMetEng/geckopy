@@ -86,6 +86,7 @@ import numpy as np
 import pandas as pd
 from cobra.util import ProcessPool
 
+from ...utilities.solver_check import warn_on_glpk
 from ...ec_model.pipeline.apply_kcat import apply_kcat_constraints
 from ...gather_kcats.kcat_source_format import format_kcat_source, parse_kcat_source
 from ..corrections import Correction, corrections as build_corrections
@@ -471,6 +472,7 @@ def select_tunable_mask(
     return mask
 
 
+@warn_on_glpk
 def cmaes_kcat_tuning(
     model: "EcModel",
     *,

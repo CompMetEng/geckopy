@@ -41,6 +41,8 @@ class ECTree:
         with most measurements of its full EC is used (the first on a tie).
         Without an EC number the depth is 0 and the value the global median.
         """
+        if isinstance(eccodes, (list, tuple)):
+            eccodes = ";".join(str(e) for e in eccodes)
         ecs = [e.strip() for e in str(eccodes or "").split(";") if e.strip()]
         if not ecs:
             return self.global_median, 0, 0, ""

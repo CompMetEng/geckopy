@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Literal, Optional
 import numpy as np
 
 from raven_toolbox.utils.solver import optimize_model
+from ..utilities.solver_check import warn_on_glpk
 from ..ec_model.pipeline.protein_pool import set_prot_pool_size
 
 if TYPE_CHECKING:
@@ -87,6 +88,7 @@ def _sigma_error_pct(growth: float, growth_rate: float) -> float:
     return abs((growth_rate - growth) / growth_rate) * 100.0
 
 
+@warn_on_glpk
 def fit_sigma(
     model: "EcModel",
     *,

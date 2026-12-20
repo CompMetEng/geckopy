@@ -6,7 +6,7 @@ import logging
 import numpy as np
 import pandas as pd
 import pytest
-from raven_toolbox.analysis.fseof import FSEOFResult
+from raven_toolbox.analysis import FSEOFResult
 from scipy import sparse
 
 from geckopy import EcModel, ModelAdapter

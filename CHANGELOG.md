@@ -4,7 +4,7 @@
 
 ### Changes
 
-* `ec_fseof` imports `FSEOFResult` and `fseof` from `raven_toolbox.analysis`, not from the module `raven_toolbox.analysis.fseof`, which raven-toolbox renames `raven_toolbox.analysis.flux_scanning`. The import works with raven-toolbox 3.0.0b3 and later, so the requirement does not change.
+* `ec_fseof` imports `FSEOFResult` and `fseof` from `raven_toolbox.analysis` (was: from the module `raven_toolbox.analysis.fseof`).
 
 ## 4.0.0b3 (2026-11-23)
 

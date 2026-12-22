@@ -47,6 +47,8 @@ logger = logging.getLogger(__name__)
 
 PRESETS = ("brenda_ec_tree", "ec_tree_homologs", "ec_tree_okp", "okp", "gecko_median", "gecko_classic")
 _DATABASE_TOKENS = {"brenda", "sabio_rk"}
+# The kinds of kcat_source_inputs, as the notes of update_kcat_sources name them.
+_INPUT_LABELS = {"ec": "EC numbers", "enzymes": "enzymes", "sequences": "sequences", "smiles": "SMILES"}
 
 
 @dataclass
@@ -541,7 +543,10 @@ def update_kcat_sources(
     exists and otherwise predicts with the DLKcat method of
     OpenKineticsPredictor (see :func:`kcats_from_dlkcat`); OKP and DLKcat
     submit or fetch a job and report it as pending while it runs; they need
-    an OKP API key (DLKcat only without ``data/DLKcat.tsv``).
+    an OKP API key (DLKcat only without ``data/DLKcat.tsv``). A file of a job
+    that was submitted for other enzymes, sequences or SMILES stays outdated,
+    and the note gives the call that submits a new job; no new job is
+    submitted for a method that has one, as a key has a daily quota.
     ``custom.tsv`` and files it cannot gather are left as they are. Calling
     it again is safe.
 
@@ -574,15 +579,15 @@ def update_kcat_sources(
                     status, note = "outdated", f"{key} differs from model_adapter.toml"
                     break
             recorded_inputs = json.loads(meta.get("inputs") or "{}")
-            labels = {"ec": "EC numbers", "enzymes": "enzymes", "sequences": "sequences", "smiles": "SMILES"}
-            keys = [k for k in recorded_inputs if k in labels] if status == "current" else []
+            keys = [k for k in recorded_inputs if k in _INPUT_LABELS] if status == "current" else []
             current = kcat_source_inputs(model, keys)
             for key in keys:
                 if recorded_inputs[key] != current[key]:
-                    status, note = "outdated", f"{labels[key]} of the model differ from those of the file"
+                    status, note = "outdated", f"{_INPUT_LABELS[key]} of the model differ from those of the file"
                     break
             if status == "current" and not recorded_inputs and name != "dlkcat":
-                note = "no record of its inputs; delete the file to gather it again"
+                note = ("no record of its inputs; a new job (resubmit=True) records them" if name.startswith("okp_")
+                        else "no record of its inputs; delete the file to gather it again")
             if status == "current" and name in ("ec_tree", "homologs"):
                 release = _brenda_release(Path(adapter.get_brenda_db_folder()), "measurements.tsv")
                 if release and meta.get("data") and meta["data"] != release:
@@ -597,6 +602,19 @@ def update_kcat_sources(
     report = pd.DataFrame(rows, columns=["source", "status", "note"])
     logger.info("Kcat sources:\n%s", report.to_string(index=False))
     return report
+
+
+def _gathered_okp(model: "EcModel", name: str, method: str, adapter: "ModelAdapter") -> tuple[str, str]:
+    """Status of a file made from an OKP job: outdated when the model has changed since the job was submitted."""
+    _, meta = read_kcat_source(Path(adapter.params.path) / "data" / "kcats" / f"{name}.tsv")
+    recorded = json.loads(meta.get("inputs") or "{}")
+    keys = [k for k in recorded if k in _INPUT_LABELS]
+    current = kcat_source_inputs(model, keys)
+    changed = [_INPUT_LABELS[k] for k in keys if recorded[k] != current[k]]
+    if not changed:
+        return "gathered", ""
+    return "outdated", (f"{changed[0]} of the model differ from those of the OKP job; submit a new job with "
+                        f"kcats_from_okp(model, method={method!r}, save_as={name!r}, resubmit=True)")
 
 
 def _gather(model: "EcModel", name: str, wanted: dict[str, Any], adapter: "ModelAdapter") -> tuple[str, str]:
@@ -615,11 +633,13 @@ def _gather(model: "EcModel", name: str, wanted: dict[str, Any], adapter: "Model
             _, done = kcats_from_dlkcat(model, adapter=adapter)
             if not done:
                 return "pending", "OKP job for DLKcat still running; call again later"
+            return _gathered_okp(model, name, "DLKcat", adapter)
         else:
             method = okp_method_of_file(name)
             _, done = kcats_from_okp(model, method=method, save_as=name, adapter=adapter)
             if not done:
                 return "pending", f"OKP job for {method} still running; call again later"
+            return _gathered_okp(model, name, method, adapter)
     except Exception as err:  # reported per source, as GECKO does
         return "failed", str(err)
     return "gathered", ""

@@ -7,6 +7,9 @@
 * Raise a `ValueError` in `add_new_rxns_to_ec` before the model is changed when a gene of a rule is in the model but has no enzyme in `ec.genes` (was: the reaction was added without a coupling to that gene, and without a message).
 * Import `FSEOFResult` and `fseof` in `ec_fseof` from `raven_toolbox.analysis` (was: `raven_toolbox.analysis.fseof`) (#103)
 * Refuse an OKP method without parameters in `kcatCombineParams.tsv` (CatRange) in `ModelAdapter.from_folder` when a stage combines it, with a message that lists the methods that can be combined (was: an error when the kcats were assigned).
+* Raise a `ValueError` for a select stage that lists `brenda`, `sabio_rk` or an unknown `database_` tier; the BRENDA rows are read through `database_exact`, `database_top` and `database_bottom` (was: the stage selected nothing, without a message).
+* Raise a `ValueError` that names the `data/kcats` folder when `standard` is true and no source file gave a kcat for any reaction (was: every kcat was NaN with the source `standard`).
+* Let the error of `adapter.get_spontaneous_reactions` reach the caller of `assign_standard_kcat` (was: it was ignored, and the spontaneous reactions got a standard kcat).
 
 ### Fixes
 
@@ -35,6 +38,14 @@
 * Write the input of `kcats_from_dlkcat` with `via="docker"` to a temporary file and replace `data/DLKcat.tsv` only after a successful run (was: the earlier predictions were overwritten before the run).
 * Treat the first line of a DLKcat output as a header only when its kcat field is not a number (was: always, so a file without a header lost a row).
 * Build the DLKcat and OKP input from the sparse stoichiometric matrix, with the same rows (was: a dense copy of the whole matrix, which could run out of memory for a large model).
+* Remove the standard enzyme of an earlier call before `assign_kcats`, `collect_kcats` and `assign_standard_kcat` count or add rows, so that a second call gives the ec, S and bounds of the first call (was: `assign_kcats` added the rows of the standard enzyme again, and `assign_standard_kcat` counted the standard kcats of the first call in the medians of the second).
+* Clear the `prot_pool` coefficient of the reactions of the standard enzyme in `remove_standard_kcat` of a light model (was: the coefficient stayed).
+* Use every row of `custom.tsv` as a custom kcat, whatever its source column says, an empty one included; the label is kept in the detail as `source=<label>` (was: rows labelled `brenda` or `sabio_rk` were dropped without a message).
+* Leave the model as it was when `assign_kcats` raises an error (was: `ec.kcat` and `ec.source` were cleared).
+* Discard NaN kcats in `apply_kcat_list` (was: `max` chose a NaN kcat and the reaction got no constraint).
+* Count the isozymes of a light model (`001_R2`, `002_R2`) as one reaction in the repeated-value check of `review_assignment` (was: as two reactions).
+* Accept a numpy integer or float as `kcat` in `set_kcat_for_reactions` (was: a `TypeError`).
+* Read the BRENDA release of the measurement table in `update_kcat_sources` from the first line of the file (was: the whole table was loaded, once for `ec_tree` and once for `homologs`).
 
 ## 4.0.0b3 (2026-11-23)
 

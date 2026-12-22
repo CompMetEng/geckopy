@@ -78,9 +78,10 @@ def _warn_subset(ec_rxns: Optional[list[str]], model: "EcModel", path: Path) -> 
                        path, len(ec_rxns))
 
 
-def _brenda_release(folder: Path) -> str:
-    """The release line at the top of kcat.tsv, e.g. 'BRENDA release 2026.1'."""
-    for path, opener in ((folder / "kcat.tsv.xz", lzma.open), (folder / "kcat.tsv", open)):
+def _brenda_release(folder: Path, table: str = "kcat.tsv") -> str:
+    """The release line at the top of a BRENDA table (kcat.tsv or measurements.tsv),
+    e.g. 'BRENDA release 2026.1'; empty when the folder has no such table."""
+    for path, opener in ((folder / f"{table}.xz", lzma.open), (folder / table, open)):
         if path.is_file():
             with opener(path, "rt", encoding="utf-8") as f:
                 m = re.match(r"^#\s*(BRENDA release \S+)", f.readline())

@@ -377,3 +377,14 @@ def test_source_drops_the_tuning_status():
     ec_model.ec.source[i] = "brenda (wc=0, origin=1) | tuned=cmaes (prior=2)"
     set_kcat_for_reactions(ec_model, ["R3"], 10.0, apply=False)
     assert _source_at(ec_model, "R3") == "manual"
+
+
+def test_numpy_scalars_are_accepted_as_kcat():
+    """A numpy integer or float is one kcat for every matched reaction, as a Python number is."""
+    import numpy as np
+
+    model = _ectestgem_ec_model()
+    set_kcat_for_reactions(model, ["R3"], np.int64(5))
+    assert _kcat_at(model, "R3") == 5.0
+    set_kcat_for_reactions(model, ["R3"], np.float32(2.5))
+    assert _kcat_at(model, "R3") == 2.5

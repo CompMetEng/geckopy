@@ -203,3 +203,10 @@ def test_template_lists_the_kcat_source_keys_after_the_sections():
     assert text.index("# [kcat_sources.brenda]") > text.index("# [evotune.source_groups.combined]")
     for key in ("aggregation", "force_wildcard_level", "min_identity", "coverage", "method"):
         assert f"# {key} = " in text
+
+
+def test_template_sets_the_project_format():
+    # The template of geckopy init has project_format = 4 uncommented, before the first section.
+    text = generate_template_toml()
+    assert tomllib.loads(text)["project_format"] == 4
+    assert text.index("project_format = 4") < text.index("[kegg]")

@@ -37,7 +37,6 @@ from geckopy import (
     load_uniprot_tsv,
     make_ec_model,
     save_ec_model,
-    set_kcat_for_reactions,
     set_prot_pool_size,
 )
 from geckopy.databases import download_phyl_dist, load_kegg_tsv
@@ -64,7 +63,8 @@ print(f"Biomass reaction: {params.bio_rxn}")
 
 # %% [markdown]
 # **STEP 9** Load conventional yeast-GEM. `load_conventional_gem`
-# reads the file at `adapter.params.conv_gem`.
+# reads the file at `adapter.params.conv_gem`: the develop version of
+# yeast-GEM of 2026-12-19 (commit 9ddc715), which precedes release 9.2.0.
 
 # %%
 model = load_conventional_gem(adapter)
@@ -175,11 +175,9 @@ print(f"DLKcat predictions: {len(kcat_list_dlkcat)} rows")
 #   that has a kcat is used: custom kcats, then BRENDA matches without EC
 #   wildcard and with origin up to 4 (`database_top`), then DLKcat, then
 #   any remaining BRENDA match (`database_bottom`). See
-#   `help(merge_kcats)` for the tier definitions. (The GECKO tutorial
-#   uses the `gecko_classic` preset, which takes origin up to 6.)
+#   `help(merge_kcats)` for the tier definitions.
 # - **STEP 27** The kcats are written to `ec_model.ec.kcat`.
-# - **STEP 28** Manually curated kcat values from `data/customKcats.tsv`,
-#   or from `data/kcats/custom.tsv` when that exists.
+# - **STEP 28** Manually curated kcat values from `data/kcats/custom.tsv`.
 # - **STEP 29** Reactions without a kcat take one from their isozymes.
 # - **STEP 30** Get standard kcat. Assigns a protein cost to reactions
 #   without a gene association, except for exchange / transport /
@@ -199,8 +197,8 @@ kcat_decisions, kcat_report = assign_kcats(ec_model, uniprot_db=uniprot_db)
 print(kcat_decisions["stage"].value_counts().to_string())
 
 # %% [markdown]
-# **Choosing a kcat strategy.** This tutorial reproduces the published
-# ecYeastGEM. For a new ecModel, the preset in model_adapter.toml chooses
+# **Choosing a kcat strategy.** This tutorial sets its own stages in
+# model_adapter.toml. For a new ecModel, the preset in that file chooses
 # how kcats are found:
 #
 # - `brenda_ec_tree` (the default): the organism's own BRENDA value, else
@@ -213,10 +211,10 @@ print(kcat_decisions["stage"].value_counts().to_string())
 #   are not trusted.
 #
 # Custom kcats (`data/kcats/custom.tsv`) come first in every preset.
-# Compare presets with `collect_kcats` before choosing. An old
-# `data/customKcats.tsv` becomes `data/kcats/custom.tsv` with
-# `convert_custom_kcats(ec_model)`, and `geckopy upgrade <project>` lists
-# all steps from a GECKO 3 project to this layout.
+# Compare presets with `collect_kcats` before choosing. In a GECKO 3
+# project, `convert_custom_kcats(ec_model)` writes `data/customKcats.tsv`
+# to `data/kcats/custom.tsv`, and `geckopy upgrade <project>` lists all
+# steps to this layout.
 
 # %% [markdown]
 # **STEP 32** Set the upper bound of the protein pool exchange.
@@ -269,10 +267,18 @@ print(f"Tuned {len(tuning_result.rxns)} kcats; "
 # from geckopy.kcat_tuning.evotune import (
 #     cmaes_kcat_tuning, screen_kcat_leverage, select_tunable_mask,
 # )
+# import sys
+# sys.path.insert(0, str(params.path / "code"))
+# from anaerobic import make_anaerobic
 # screen = screen_kcat_leverage(ec_model)
 # mask = select_tunable_mask(ec_model, screen)
-# result = cmaes_kcat_tuning(ec_model, tunable_mask=mask)
+# result = cmaes_kcat_tuning(
+#     ec_model, tunable_mask=mask, make_anaerobic=make_anaerobic,
+# )
 # ```
+#
+# `make_anaerobic` applies `data/conditions/anaerobic.yml`, the anaerobic
+# environment of yeast-GEM, to the conditions measured without oxygen.
 #
 # Its hyperparameters are set in the `[evotune]` section of
 # `model_adapter.toml`, but each model may need its own tuning of
@@ -281,20 +287,18 @@ print(f"Tuned {len(tuning_result.rxns)} kcats; "
 
 # %% [markdown]
 # **STEP 45-51** Curate kcat values based on the tuning result.
-# As an example the MATLAB tutorial increases the kcat of r_0079
-# (5'-phosphoribosylformyl glycinamidine synthetase) from 0.05 to a
-# computed 5.34 /sec, derived from a paper-reported specific
-# activity. We replicate that here.
+# A literature value that supports a tuned kcat is added to
+# `data/kcats/custom.tsv`, which STEP 28 applies. The row for r_0079
+# (5'-phosphoribosylformyl glycinamidine synthetase, enzyme P38972) is
+# such a value: a specific activity of 2.15 umol/min/mg times the
+# molecular weight of P38972, in g/mol, gives the kcat in /s.
 
 # %%
 import numpy as np
 
-enz_idx = ec_model.ec.enzymes.index("P38972")
-enz_mw = ec_model.ec.mw[enz_idx]
-sa = 2.15  # umol/min/mg protein
-kcat_per_sec = sa / 1000 / 60 * enz_mw
-print(f"Computed kcat for r_0079: {kcat_per_sec:.4f} /sec")
-set_kcat_for_reactions(ec_model, ["r_0079"], kcat_per_sec, apply=True)
+enz_mw = ec_model.ec.mw[ec_model.ec.enzymes.index("P38972")]
+print(f"kcat of r_0079: {2.15 / 1000 / 60 * enz_mw:.4f} /s from the specific activity, "
+      f"{ec_model.ec.kcat[ec_model.ec.rxns.index('r_0079')]:.4f} /s in the ecModel")
 
 # %%
 save_ec_model(ec_model, "ecYeastGEM_stage3.yml", adapter=adapter)
@@ -326,9 +330,9 @@ from geckopy import (
     calculate_f_factor,
     constrain_enz_concs,
     fill_enz_concs,
-    flexibilize_enz_concs,
     load_flux_data,
     load_prot_data,
+    relax_enz_concs,
 )
 
 prot_data = load_prot_data(
@@ -364,34 +368,14 @@ apply_flux_data_constraints(
     ec_model, flux_data,
     condition=0, max_min_growth="max", loose_strict_flux="loose",
 )
-sol = ec_model.optimize()
-print(f"Growth rate after flux constraints: {sol.objective_value:.4f} /hour "
-      f"(target: {float(flux_data.gr_rate[0]):.4f})")
+growth = ec_model.slim_optimize(error_value=0.0)
+print(f"After the flux constraints: growth rate {growth:.4f} /hour, status {ec_model.solver.status} "
+      f"(measured: {float(flux_data.gr_rate[0]):.4f} /hour)")
 
 # %% [markdown]
-# **STEP 64-65** Flexibilize enzyme concentrations until the
-# experimental growth rate is reached.
-
-# %%
-flex_result = flexibilize_enz_concs(
-    ec_model, exp_growth=float(flux_data.gr_rate[0]), fold_change=10.0,
-)
-sol = ec_model.optimize()
-print(f"Growth rate after flexibilizing: {sol.objective_value:.4f} /hour")
-print(f"Flexibilized {len(flex_result.uniprot_ids)} enzymes "
-      f"(showing top 5 by fold-increase):")
-for i in np.argsort(flex_result.ratio_incr)[::-1][:5]:
-    print(f"  {flex_result.uniprot_ids[i]}: "
-          f"{flex_result.old_concs[i]:.3g} -> "
-          f"{flex_result.flex_concs[i]:.3g} "
-          f"(x{flex_result.ratio_incr[i]:.1f})")
-
-# %% [markdown]
-# As a sanity check, confirm the starting (non-ec) GEM also can't
-# reach the experimental growth rate when given the same exchange
-# constraints. If it can't, the measurement set itself is
-# overconstraining; the ecModel will only be able to match what
-# the metabolic network allows.
+# The conventional GEM with the same exchange bounds gives the highest
+# growth rate that the metabolic network itself reaches, below the
+# measured one. It is the target for the ecModel.
 
 # %%
 conv_model = load_conventional_gem(adapter)
@@ -402,8 +386,27 @@ apply_flux_data_constraints(
     conv_model, flux_data,
     condition=0, max_min_growth="max", loose_strict_flux="loose",
 )
-sol_conv = conv_model.optimize()
-print(f"Starting GEM growth rate: {sol_conv.objective_value:.4f} /hour")
+conv_growth = conv_model.slim_optimize()
+target_growth = np.floor(conv_growth * 1e4) / 1e4
+print(f"Growth rate of the conventional GEM: {conv_growth:.4f} /hour")
+
+# %% [markdown]
+# **STEP 64-65** Relax the enzyme concentrations until the ecModel
+# reaches this growth rate. `relax_enz_concs` raises the bounds of the
+# measured enzymes by the smallest sum of fold changes, also when the
+# model has no solution before. `flexibilize_enz_concs` relaxes one enzyme
+# at a time and needs a model with a solution.
+
+# %%
+flex_result = relax_enz_concs(ec_model, exp_growth=float(target_growth))
+print(f"Growth rate after relaxing: {ec_model.slim_optimize():.4f} /hour")
+print(f"Relaxed {len(flex_result.uniprot_ids)} enzymes "
+      f"(showing top 5 by fold-increase):")
+for i in np.argsort(flex_result.ratio_incr)[::-1][:5]:
+    print(f"  {flex_result.uniprot_ids[i]}: "
+          f"{flex_result.old_concs[i]:.3g} -> "
+          f"{flex_result.flex_concs[i]:.3g} "
+          f"(x{flex_result.ratio_incr[i]:.1f})")
 
 # %%
 save_ec_model(ec_model, "ecYeastGEM_stage4.yml", adapter=adapter)
@@ -526,10 +529,9 @@ print(f"Mapped fluxes shape: {mapped.mapped_flux.shape}; "
 # and the ecModel with proteomics integration, all under the same
 # exchange flux constraints. `ec_fva` maps each ecModel's variability
 # back onto the starting GEM's reactions, so the three results line
-# up row by row. This is two LPs per reaction per model; with Gurobi
-# or CPLEX it takes a few minutes, with GLPK well over an hour, so it
-# is skipped on GLPK (set `cobra.Configuration().solver = "gurobi"`,
-# or another commercial solver, to run it).
+# up row by row. This is two LPs per reaction per model, which takes
+# well over an hour with GLPK, so it is skipped on GLPK. geckopy selects
+# Gurobi when it has a licence and HiGHS otherwise.
 
 # %%
 import pandas as pd
@@ -544,9 +546,11 @@ else:
     model_fva.adapter = adapter
     ec_model_fva = load_ec_model("ecYeastGEM.yml", adapter=adapter)
 
-    # The proteomics-constrained model reaches at most 0.088 /hour, so
-    # use that as target growth rate for all three models.
-    flux_data.gr_rate[0] = 0.088
+    # The growth rate that the proteomics-constrained model reaches is the
+    # target for all three models.
+    ecModelProt.objective = params.bio_rxn
+    flux_data.gr_rate[0] = math.floor(ecModelProt.slim_optimize() * 1e4) / 1e4
+    print(f"Growth rate for ecFVA: {flux_data.gr_rate[0]:.4f} /hour")
     for m in (model_fva, ec_model_fva, ecModelProt):
         apply_flux_data_constraints(
             m, flux_data,

@@ -1,5 +1,5 @@
 # Adapter parameters for the full_ecModel tutorial.
-# Mirrors GECKO MATLAB tutorials/full_ecModel/YeastGEMAdapter.m.
+# The project is the counterpart of tutorials/full_ecModel of GECKO.
 
 conv_gem = "models/yeast-GEM.yml"
 
@@ -27,9 +27,9 @@ reviewed = true
 [complex]
 taxonomic_id = 559292
 
-# Kcat assignment (assign_kcats): the stages of the gecko_median preset. There
-# is no [kcat_sources.brenda] table, so the stages use the BRENDA maximum, not
-# the median of the preset.
+# Kcat assignment (assign_kcats): one stage, in which the first source with a
+# kcat for a reaction is used. There is no [kcat_sources.brenda] table, so the
+# BRENDA values are the maximum of the matching measurements.
 [[kcat_assignment.stage]]
 sources = ["custom", "database_top", "dlkcat", "database_bottom"]
 top_origin_limit = 4

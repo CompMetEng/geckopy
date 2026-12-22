@@ -279,8 +279,15 @@ def upgrade_project(
         if not n_turned:
             continue
         if apply:
+            # The new file is written first: the original is only moved once the write has worked.
+            new_path = path.with_name(f"{path.stem}.new{path.suffix}")
+            try:
+                save_ec_model(model, new_path)
+            except BaseException:
+                new_path.unlink(missing_ok=True)
+                raise
             keep_original(path)
-            save_ec_model(model, path)
+            new_path.replace(path)
         rows.append(("saved ecModel", status, f"{path.relative_to(project)}: {n_turned} protein reactions "
                      "turned forward"))
 

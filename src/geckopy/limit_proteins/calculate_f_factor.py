@@ -7,8 +7,8 @@ don't catalyse a metabolic reaction in the model.)
 
 The protein pool's upper bound is set to
 ``P_tot * f * sigma``, so getting f right matters: too low and
-the model is under-constrained (artificially easy to grow); too
-high and it's over-constrained (artificially hard).
+the model is over-constrained (artificially hard to grow); too
+high and it's under-constrained (artificially easy).
 
 geckopy computes f from proteomics data (a ``ProtData`` table
 loaded by ``load_pax_db`` or similar): for each measured protein,

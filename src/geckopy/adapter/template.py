@@ -19,6 +19,8 @@ from pydantic import BaseModel
 
 from .params import ModelParameters
 
+#: The layout version of the project folder that ``geckopy init`` writes.
+PROJECT_FORMAT = 4
 _INJECTED_FIELDS = {"path"}  # loader injects at runtime, never in template
 _REQUIRED_PLACEHOLDERS = {
     "conv_gem": '"models/REPLACE_ME.xml"',
@@ -133,7 +135,8 @@ def generate_template_toml(*, project_name: str = "my-ecmodel") -> str:
     hyperparameters included; optional fields are commented out at
     their defaults, so the template doubles as the reference for what
     can be set. The organism identifiers ``[kegg] id`` and ``[uniprot] id``
-    are written uncommented and empty, with an example in the comment.
+    are written uncommented and empty, with an example in the comment, and
+    ``project_format = 4`` is written uncommented.
 
     Parameters
     ----------
@@ -165,7 +168,10 @@ def generate_template_toml(*, project_name: str = "my-ecmodel") -> str:
 
     # TOML requires top-level keys before any [section].
     for name, field in top_level:
-        if field.is_required():
+        if name == "project_format":
+            # A new project has the current layout, so geckopy upgrade has nothing to do.
+            lines.extend([f"# {field.description}", f"{name} = {PROJECT_FORMAT}", ""])
+        elif field.is_required():
             placeholder = _REQUIRED_PLACEHOLDERS.get(name, '"..."')
             lines.extend(_emit_scalar(
                 name, description=field.description,

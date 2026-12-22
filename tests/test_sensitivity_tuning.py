@@ -1,5 +1,6 @@
 """Tests for sensitivity_tuning."""
 import importlib
+import logging
 from pathlib import Path
 
 import cobra
@@ -535,3 +536,121 @@ def test_condition_applies_the_anaerobic_and_protein_changes(tmp_path):
                        change_protein_biomass=change)
     assert dict(model.reactions.biomass.metabolites) == biomass_before
     assert _bounds(model) == before
+
+
+def _light_toy(adapter: ModelAdapter) -> EcModel:
+    """R has two isozyme rows, 001_R with an enzyme of mass 100 and 002_R with one of mass 50,
+    both with kcat 1. The cost of R is the lowest mass/kcat, 50, so the row 002_R sets the
+    constraint: coefficient -50 / 3600 on prot_pool, growth 3600 / 50 = 72 at a pool of 1."""
+    model = EcModel("light", adapter=adapter, gecko_light=True)
+    a_c = cobra.Metabolite("A_c", compartment="c")
+    pool = cobra.Metabolite("prot_pool", compartment="c")
+    bio_met = cobra.Metabolite("bio_met", compartment="c")
+    model.add_metabolites([a_c, pool, bio_met])
+    ex = cobra.Reaction("EX_A")
+    ex.add_metabolites({a_c: 1.0}); ex.bounds = (0.0, 1000.0)
+    r = cobra.Reaction("R")
+    r.add_metabolites({a_c: -1.0, bio_met: 1.0, pool: -50.0 / 3600.0}); r.bounds = (0.0, 1000.0)
+    bio = cobra.Reaction("biomass")
+    bio.add_metabolites({bio_met: -1.0}); bio.bounds = (0.0, 1000.0)
+    pool_ex = cobra.Reaction("prot_pool_exchange")
+    pool_ex.add_metabolites({pool: 1.0}); pool_ex.bounds = (0.0, 1.0)
+    model.add_reactions([ex, r, bio, pool_ex])
+    model.objective = "biomass"
+    model.ec = EcData(
+        rxns=["001_R", "002_R"],
+        kcat=np.array([1.0, 1.0]),
+        source=["initial", "initial"],
+        notes=["", ""],
+        eccodes=["", ""],
+        genes=["g1", "g2"],
+        enzymes=["E1", "E2"],
+        mw=np.array([100.0, 50.0]),
+        sequence=["", ""],
+        concs=np.array([np.nan, np.nan]),
+        rxn_enz_mat=sparse.csr_matrix(np.eye(2)),
+    )
+    model.ec.gecko_light = True
+    return model
+
+
+def test_light_tuning_increases_only_the_row_that_sets_the_cost(tmp_path):
+    """One step by 10 raises the kcat of 002_R (the lowest mass/kcat) to 10, which gives a growth
+    rate of 720 and reaches the target 500; 001_R keeps its kcat 1. The result lists R with the
+    row that changed."""
+    model = _light_toy(_adapter(tmp_path))
+    result = sensitivity_tuning(model, desired_growth_rate=500.0, fold_change=10.0, flag=False, verbose=False)
+    assert list(model.ec.kcat) == [1.0, 10.0]
+    assert result.rxns == ["R"]
+    assert list(result.old_kcat) == [1.0]
+    assert list(result.new_kcat) == [10.0]
+    assert result.enzymes == ["E2"]
+    assert model.reactions.R.metabolites[model.metabolites.prot_pool] == pytest.approx(-5.0 / 3600.0)
+
+
+def _failing_after_the_first_step(monkeypatch):
+    module = importlib.import_module("geckopy.kcat_tuning.sensitivity_tuning")
+    original = module.apply_kcat_constraints
+
+    def failing(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(module, "apply_kcat_constraints", failing)
+
+
+def test_tuning_restores_the_model_when_it_raises(tmp_path, monkeypatch):
+    """The first step raises the kcat, rewrites the constraint and then fails: the kcat, the
+    source, the constraint and the objective of the model are the ones it had before."""
+    adapter = _adapter(tmp_path, gr_exp=300.0)
+    model = _build_toy(adapter)
+    model.objective = "TR_A"
+    _failing_after_the_first_step(monkeypatch)
+    with pytest.raises(RuntimeError, match="stop"):
+        sensitivity_tuning(model, fold_change=10.0, flag=False, verbose=False)
+    assert list(model.ec.kcat) == [1.0]
+    assert list(model.ec.source) == ["initial"]
+    assert model.reactions.R.metabolites[model.metabolites.prot_E] == pytest.approx(-100.0 / 3600.0)
+    assert {r.id: r.objective_coefficient for r in model.reactions if r.objective_coefficient} == {"TR_A": 1.0}
+
+
+def test_condition_without_oxygen_and_without_hook_warns(tmp_path, caplog):
+    """Condition 0 has an oxygen flux of 0 and make_anaerobic is not given: a warning names the
+    condition and the argument; the model is not changed by it."""
+    from raven_toolbox.experiments import ExperimentData, FluxData
+
+    adapter = _adapter(tmp_path, gr_exp=1.0)
+    model = _with_bypass(_build_toy(adapter))
+    data = ExperimentData(flux_data=FluxData(
+        conds=["A"], p_tot=np.array([np.nan]), gr_rate=np.array([1.0]),
+        exch_fluxes=np.array([[-500.0, 0.0]]), exch_mets=["A", "oxygen"],
+        exch_rxn_ids=["EX_A", "RB"],
+    ))
+    with caplog.at_level(logging.WARNING):
+        sensitivity_tuning(model, condition=0, experiment_data=data, flag=False, verbose=False)
+    assert "oxygen flux of condition 0 (A)" in caplog.text
+    assert "make_anaerobic" in caplog.text
+
+
+def test_condition_changes_of_a_reaction_with_nan_kcat_are_undone(tmp_path):
+    """RB has an ec row with kcat NaN and is not tuned. The hook changes its
+    stoichiometry for the condition; afterwards RB is as in the input model."""
+    adapter = _adapter(tmp_path, gr_exp=1.0)
+    model = _with_bypass(_build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0))
+    ec = model.ec
+    ec.rxns = [*ec.rxns, "RB"]
+    ec.kcat = np.append(ec.kcat, np.nan)
+    for name in ("source", "notes", "eccodes"):
+        setattr(ec, name, [*getattr(ec, name), ""])
+    ec.rxn_enz_mat = sparse.vstack([ec.rxn_enz_mat, ec.rxn_enz_mat[0]], format="csr")
+    before = {m.id: c for m, c in model.reactions.RB.metabolites.items()}
+    data = _flux_data(50.0, 60.0)
+    data.flux_data.p_tot[0] = 0.5
+
+    def change(m, p_tot):
+        m.reactions.RB.add_metabolites({m.metabolites.A_c: -1.0})
+
+    sensitivity_tuning(
+        model, condition=0, experiment_data=data, change_protein_biomass=change, flag=False, verbose=False,
+    )
+    assert {m.id: c for m, c in model.reactions.RB.metabolites.items()} == before

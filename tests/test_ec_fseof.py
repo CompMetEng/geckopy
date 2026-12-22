@@ -505,3 +505,15 @@ def test_ec_fseof_result_is_exported_and_returned(tmp_path):
     result = ec_fseof(_build_fseof_model(_adapter(tmp_path)), "EX_PROD", n_steps=4)
     assert isinstance(result, geckopy.EcFSEOFResult)
     assert "EcFSEOFResult" in geckopy.__all__
+
+
+def test_essentiality_of_a_light_model_is_not_determined(tmp_path, caplog):
+    """A gecko-light model has no usage reactions to block: ec_fseof warns and leaves the
+    essentiality of every gene empty (g_BIO and g_PROD are essential in the full model)."""
+    model = _build_fseof_model(_adapter(tmp_path))
+    model.ec.gecko_light = True
+    with caplog.at_level(logging.WARNING):
+        result = ec_fseof(model, "EX_PROD", n_steps=8)
+    assert "essentiality of the genes is not determined" in caplog.text
+    assert not result.gene_targets.empty
+    assert list(result.gene_targets["essentiality"]) == [""] * len(result.gene_targets)

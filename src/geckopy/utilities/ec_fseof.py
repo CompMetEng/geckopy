@@ -91,7 +91,8 @@ class EcFSEOFResult(FSEOFResult):
     def gene_targets(self) -> pd.DataFrame:
         """One row per gene of the targets, as ``ecFSEOF.m``'s ``geneTargets``: ``gene``,
         ``name``, ``slope`` (the mean absolute slope of its target reactions), ``action``,
-        ``essentiality`` (``"essential"`` or empty) and ``reactions``, by slope."""
+        ``essentiality`` (``"essential"`` or empty; always empty for a gecko-light model, which has no
+        usage reactions to block) and ``reactions``, by slope."""
         return self.gene_table
 
 
@@ -171,7 +172,9 @@ def ec_fseof(
         essential when growth is infeasible or below 1e-8 with the
         usage reactions of its enzymes fixed at 0, the production target
         fixed at the last enforced level and the biomass reaction
-        maximised from a lower bound of 0.
+        maximised from a lower bound of 0. A gecko-light model has no usage
+        reactions: ``ec_fseof`` logs a warning, the essentiality of every gene is
+        left empty and a gene with several actions and no ``OE`` is ``KO``.
 
     Raises
     ------
@@ -229,6 +232,12 @@ def _gene_targets(
     if not target_genes:
         return pd.DataFrame(columns=columns)
     ec_genes = [g.lower() for g in model.ec.genes]
+    light = bool(model.ec.gecko_light)
+    if light:
+        logger.warning(
+            "ec_fseof: the model is a light model, which has no enzyme usage reactions; the "
+            "essentiality of the genes is not determined and left empty."
+        )
     rows = []
     with model:
         target = model.reactions.get_by_id(prod_target_rxn_id)
@@ -243,12 +252,14 @@ def _gene_targets(
                 f"{_USAGE_PROT_PREFIX}{enzyme}"
                 for enzyme, ec_gene in zip(model.ec.enzymes, ec_genes) if ec_gene == gene.id.lower()
             ]
-            with model:
-                for rid in usage:
-                    if rid in model.reactions:
-                        model.reactions.get_by_id(rid).bounds = (0.0, 0.0)
-                growth = model.slim_optimize(error_value=float("nan"))
-            essential = not np.isfinite(growth) or growth < _ESSENTIAL_GROWTH
+            essential = False
+            if not light:
+                with model:
+                    for rid in usage:
+                        if rid in model.reactions:
+                            model.reactions.get_by_id(rid).bounds = (0.0, 0.0)
+                    growth = model.slim_optimize(error_value=float("nan"))
+                essential = not np.isfinite(growth) or growth < _ESSENTIAL_GROWTH
             actions = set(own["target_type"])
             if len(actions) == 1:
                 action = actions.pop()

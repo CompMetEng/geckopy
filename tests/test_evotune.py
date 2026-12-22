@@ -501,7 +501,7 @@ def test_cmaes_tuning_runs_all_generations_on_a_flat_objective(tmp_path, monkeyp
     params = EvotuneParams(source_groups=GROUPS, max_generations=6, rmse_threshold=-1.0)
     result = cmaes_kcat_tuning(
         model, adapter=adapter, params=params, experiment_data=_experiment_data(),
-        n_proc=1, seed=0, verbose=False,
+        tunable_mask=np.ones(2, dtype=bool), n_proc=1, seed=0, verbose=False,
     )
     assert result.n_generations == 6
 
@@ -558,3 +558,86 @@ def test_default_groups_label_kcats_by_group_name_through_the_tuning_context(tmp
     assert list(out[3]) == ["unlabelled", "unlabelled"]
     assert list(out[4]) == [0.5, 0.5]
     assert "2 of 2 tunable kcats match no evotune source group and get sigma0_log_default (0.5); origins: standard" in caplog.text
+
+
+def _zero_screen() -> pd.DataFrame:
+    """A screen of two groups without any leverage: every cumulative share is 0."""
+    return pd.DataFrame({
+        "rxn_id": ["R_glc", "R_eth"],
+        "cum_leverage_share": [0.0, 0.0],
+        "_positions": [(0,), (1,)],
+    })
+
+
+def test_select_tunable_mask_without_leverage_is_empty_and_warns(tmp_path):
+    """The total leverage is 0: no kcat has an effect, so no kcat is selected."""
+    model = _build_toy(_adapter(tmp_path))
+    with pytest.warns(UserWarning, match="No kcat has an effect"):
+        mask = select_tunable_mask(model, _zero_screen())
+    assert mask.sum() == 0
+    assert mask.shape == model.ec.kcat.shape
+
+
+def test_cmaes_tuning_stops_when_no_kcat_has_an_effect(tmp_path):
+    adapter = _adapter(tmp_path)
+    model = _build_toy(adapter)
+    before = model.ec.kcat.copy()
+    with pytest.warns(UserWarning, match="No kcat has an effect"):
+        with pytest.raises(ValueError, match="No kcat is tunable"):
+            cmaes_kcat_tuning(
+                model, adapter=adapter, params=EvotuneParams(source_groups=GROUPS),
+                experiment_data=_experiment_data(), screen=_zero_screen(), n_proc=1, verbose=False,
+            )
+    assert np.array_equal(model.ec.kcat, before)
+
+
+def _fail_on_call(monkeypatch, number):
+    """Make the scoring of the number-th kcat vector (1 is the first) raise after it has been
+    written to the model."""
+    import importlib
+
+    module = importlib.import_module("geckopy.kcat_tuning.evotune.tuning")
+    original = module._score_kcat_vector
+    calls = []
+
+    def failing(*args, **kwargs):
+        result = original(*args, **kwargs)
+        calls.append(1)
+        if len(calls) == number:
+            raise RuntimeError("stop")
+        return result
+
+    monkeypatch.setattr(module, "_score_kcat_vector", failing)
+
+
+def _assert_model_is_as_built(model, kcat):
+    coeff = _MW / (_START_KCAT * 3600.0)
+    assert np.array_equal(model.ec.kcat, kcat)
+    assert model.reactions.R_glc.metabolites[model.metabolites.prot_Eglc] == pytest.approx(-coeff)
+    assert model.reactions.R_eth.metabolites[model.metabolites.prot_Eeth] == pytest.approx(-coeff)
+
+
+def test_screen_restores_the_model_when_the_scoring_raises(tmp_path, monkeypatch):
+    """The scoring of the second vector (the first probe, glc raised by the fold) writes its
+    kcat into the model and then raises: the model has the kcats and constraints it started with."""
+    adapter = _adapter(tmp_path)
+    model = _build_toy(adapter)
+    before = model.ec.kcat.copy()
+    _fail_on_call(monkeypatch, 2)
+    with pytest.raises(RuntimeError, match="stop"):
+        screen_kcat_leverage(model, adapter=adapter, experiment_data=_experiment_data(), n_proc=1)
+    _assert_model_is_as_built(model, before)
+
+
+def test_cmaes_tuning_restores_the_model_when_the_scoring_raises(tmp_path, monkeypatch):
+    """The first generation fails after the candidate has been written to the model."""
+    adapter = _adapter(tmp_path)
+    model = _build_toy(adapter)
+    before = model.ec.kcat.copy()
+    _fail_on_call(monkeypatch, 2)
+    with pytest.raises(RuntimeError, match="stop"):
+        cmaes_kcat_tuning(
+            model, adapter=adapter, params=EvotuneParams(source_groups=GROUPS, max_generations=3),
+            experiment_data=_experiment_data(), n_proc=1, seed=0, verbose=False,
+        )
+    _assert_model_is_as_built(model, before)

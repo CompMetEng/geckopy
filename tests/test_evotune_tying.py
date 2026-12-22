@@ -101,3 +101,13 @@ def test_tying_reduces_the_dimension_a_search_sees():
 
     assert np.array_equal(particles[0], particles[1])
     assert not np.array_equal(particles[2], particles[3])
+
+
+def test_isozyme_rows_of_a_light_model_are_tied_by_reaction():
+    """Light models name the isozyme rows 001_R2 and 002_R2: the reaction is R2, so equal
+    priors tie. 001_R2_REV is the reverse direction, another reaction as R2_REV_EXP_n is in a
+    full model, and stays free."""
+    assert base_reaction("001_R2") == "R2"
+    assert base_reaction("001_R2_REV") == "R2_REV"
+    tie = isozyme_tie_map(["001_R2", "002_R2", "001_R2_REV"], np.array([10.0, 10.0, 10.0]))
+    assert list(tie) == [0, 0, 2]

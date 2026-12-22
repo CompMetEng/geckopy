@@ -35,6 +35,7 @@ import pandas as pd
 from cobra.util import ProcessPool
 
 from raven_toolbox.utils.solver import optimize_model
+from .map_rxns_to_conv import flipped_rxn_ids
 from .solver_check import warn_on_glpk
 from ..ec_model.constants import canonicalize_rxn_id
 
@@ -107,6 +108,10 @@ def ec_fva(
     "diagonal"), not the outer envelope obtained by reducing each ec
     variant across all reactions' solutions and summing.
 
+    The range of a reaction that can only carry negative flux in
+    ``model`` (``lb < 0`` and ``ub <= 0``), and is stored with negated
+    stoichiometry in ``ec_model``, is given in the direction of ``model``.
+
     Ported from GECKO MATLAB:
     src/flux_analysis/ecFVA.m.
 
@@ -139,6 +144,13 @@ def ec_fva(
         return pd.DataFrame(columns=["min_flux", "max_flux"])
 
     canonical_ids, group_forward, group_reverse = _list_conv_rxn_groups(ec_model)
+    # Only the reactions of ``model`` are reported, so the enzyme usage reactions and the
+    # protein pool exchange are not solved.
+    reported = {r.id for r in model.reactions}
+    keep = [k for k, cid in enumerate(canonical_ids) if cid in reported]
+    canonical_ids = [canonical_ids[k] for k in keep]
+    group_forward = [group_forward[k] for k in keep]
+    group_reverse = [group_reverse[k] for k in keep]
     n_groups = len(canonical_ids)
 
     sol_max_all = np.full((n_ec, n_groups), np.nan, dtype=float)
@@ -198,6 +210,7 @@ def ec_fva(
     return _postprocess(
         sol_min_all, sol_max_all,
         canonical_ids, group_forward, group_reverse, model,
+        flipped=flipped_rxn_ids(ec_model, model),
     )
 
 
@@ -282,6 +295,7 @@ def _postprocess(
     group_forward: list[list[int]],
     group_reverse: list[list[int]],
     model: "cobra.Model",
+    flipped: "set[str] | None" = None,
 ) -> pd.DataFrame:
     """Exact per-conventional-reaction bounds via the diagonal.
 
@@ -324,6 +338,11 @@ def _postprocess(
     max_flux = np.array(
         [cid_to_max[r] for r in model_rxn_ids], dtype=float,
     )
+
+    # A reaction stored with negated stoichiometry has its range negated.
+    if flipped:
+        turn = np.array([r in flipped for r in model_rxn_ids])
+        min_flux[turn], max_flux[turn] = -max_flux[turn], -min_flux[turn]
 
     # Safety net: at most a numerical tie should slip through, but if a
     # reaction is constrained to run reverse-only, swap to ensure min <= max.

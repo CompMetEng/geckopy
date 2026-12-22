@@ -55,6 +55,34 @@ class MapRxnsResult:
     usage_enz: list[str] = field(default_factory=list)
 
 
+def flipped_rxn_ids(ec_model: "EcModel", model: "cobra.Model") -> set[str]:
+    """Ids of the conventional reactions that ``ec_model`` stores turned round.
+
+    ``make_ec_model`` stores a reaction that can only carry negative flux
+    (``lb < 0`` and ``ub <= 0``) with negated stoichiometry and bounds
+    ``[-ub, -lb]``. Such a reaction is recognised by its stoichiometry: the
+    forward ec reaction has the opposite sign to the reaction in ``model``
+    for the metabolites of ``model``.
+    """
+    first_forward: dict[str, object] = {}
+    for rxn in ec_model.reactions:
+        canonical, is_rev = canonicalize_rxn_id(rxn.id)
+        if not is_rev and canonical not in first_forward:
+            first_forward[canonical] = rxn
+    flipped: set[str] = set()
+    for rxn in model.reactions:
+        ec_rxn = first_forward.get(rxn.id)
+        if ec_rxn is None:
+            continue
+        ec_coef = {m.id: c for m, c in ec_rxn.metabolites.items()}
+        overlap = sum(
+            c * ec_coef.get(m.id, 0.0) for m, c in rxn.metabolites.items()
+        )
+        if overlap < 0:
+            flipped.add(rxn.id)
+    return flipped
+
+
 def map_rxns_to_conv(
     ec_model: "EcModel",
     model: "cobra.Model",
@@ -70,7 +98,10 @@ def map_rxns_to_conv(
     * ``_EXP_<N>`` suffix -> stripped (isozyme split combined).
 
     Fluxes belonging to the same canonical rxn id are summed, then
-    reordered to match ``model.reactions``. A separate output
+    reordered to match ``model.reactions``. The flux of a reaction that
+    can only carry negative flux in ``model`` (``lb < 0`` and
+    ``ub <= 0``), and is stored with negated stoichiometry in
+    ``ec_model``, is negated to the direction of ``model``. A separate output
     surfaces protein-usage fluxes (``usage_prot_*`` and
     ``prot_pool_exchange``) under their stripped labels.
 
@@ -166,6 +197,10 @@ def map_rxns_to_conv(
     mapped_2d = np.vstack(
         [summed[rid] for rid in model_rxn_ids]
     )
+    flipped = flipped_rxn_ids(ec_model, model)
+    for i, rid in enumerate(model_rxn_ids):
+        if rid in flipped:
+            mapped_2d[i, :] = -mapped_2d[i, :]
 
     # Enzyme-usage fluxes (from the original, un-negated input).
     usage_enz: list[str] = []

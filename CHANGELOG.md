@@ -11,6 +11,7 @@
 * Raise a `ValueError` that names the `data/kcats` folder when `standard` is true and no source file gave a kcat for any reaction (was: every kcat was NaN with the source `standard`).
 * Let the error of `adapter.get_spontaneous_reactions` reach the caller of `assign_standard_kcat` (was: it was ignored, and the spontaneous reactions got a standard kcat).
 * Raise `ValueError` with the row and column in `load_prot_data` for a cell that is not a number, `NA`, `na`, `NaN`, `#VALUE!` or empty, and mention decimal commas (was: the cell was read as NaN, so a file with decimal commas gave no measured enzyme).
+* Raise `ValueError` in `cmaes_kcat_tuning` and `tune_prior_penalty_weight` when the screen finds no kcat with an effect, and return an empty mask with a warning from `select_tunable_mask` (was: every kcat became tunable).
 
 ### Fixes
 
@@ -53,6 +54,14 @@
 * Restore the bounds of the biomass reaction, the pool exchange and the usage reactions when `relax_enz_concs`, `flexibilize_enz_concs` or `relax_proteomics_greedy` raise an error (was: the upper bound of the biomass reaction stayed raised, and `relax_proteomics_greedy` left the relaxed enzymes relaxed).
 * Decide in `report_enzyme_usage` whether a reaction carries an enzyme from the usage it draws, above 1e-7 mg/gDCW (was: from the flux of the reaction, which left a slow enzyme at its cap out of the high-capacity table).
 * Keep the measured value of a UniProt ID that is also in a row without a value in `fill_enz_concs`, and log a warning for different measured values (was: the last row, also when it had no value).
+* Give the flux of `map_rxns_to_conv` and the range of `ec_fva` for a reaction that only runs backwards in the conventional model (lb < 0, ub <= 0) in the direction of that model (was: the sign of the ecModel, where `make_ec_model` stores the reaction turned round).
+* Tie the isozyme rows of a light ecModel (`001_R2`, `002_R2`) in `isozyme_tie_map` (was: never tied).
+* Leave the essentiality of the genes of `ec_fseof` empty for a light ecModel, with a warning (was: no message).
+* Solve only the reactions of `model` in `ec_fva` (was: also `usage_prot_*` and `prot_pool_exchange`, which are not returned).
+* Restore `ec.kcat`, `ec.source`, the enzyme constraints and the objective when `sensitivity_tuning` raises, and `ec.kcat` and the enzyme constraints when `screen_kcat_leverage` or `cmaes_kcat_tuning` raises (was: the candidate values stayed in the model).
+* Increase only the isozyme row of a light ecModel that sets the enzyme cost of the reaction in `sensitivity_tuning`, and report that row (was: all rows of the reaction were multiplied and the first was reported).
+* Log a warning in `sensitivity_tuning` when a condition has an oxygen flux of 0 and `make_anaerobic` is not given, naming the condition (was: no message).
+* Undo the changes of a condition in `sensitivity_tuning` also for a reaction with a kcat of NaN (was: its stoichiometry stayed changed).
 
 ## 4.0.0b3 (2026-11-23)
 

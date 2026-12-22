@@ -203,3 +203,30 @@ def test_pd_series_missing_rxn_defaults_to_zero():
     series = pd.Series({"R1": 5.0})  # R2 missing
     result = map_rxns_to_conv(ec, conv, series)
     np.testing.assert_array_equal(result.mapped_flux, [5.0, 0.0])
+
+
+# --------------------------------------------------------------------------- #
+# Reactions that only run backwards
+# --------------------------------------------------------------------------- #
+
+def test_backwards_only_reaction_is_turned_back():
+    """R (A -> B) can only run backwards in the conventional model (bounds -10, 0), and the
+    ec model stores it with negated stoichiometry and bounds [0, 10]. A flux of 5 in the ec
+    model changes A and B as a flux of -5 does in the conventional model; P (flux 3) is not
+    turned round."""
+    conv = cobra.Model("conv")
+    a, b = cobra.Metabolite("A"), cobra.Metabolite("B")
+    r = cobra.Reaction("R"); r.add_metabolites({a: -1.0, b: 1.0}); r.bounds = (-10.0, 0.0)
+    p = cobra.Reaction("P"); p.add_metabolites({b: -1.0}); p.bounds = (0.0, 1000.0)
+    conv.add_reactions([r, p])
+
+    ec = EcModel("ec")
+    a2, b2 = cobra.Metabolite("A"), cobra.Metabolite("B")
+    r2 = cobra.Reaction("R"); r2.add_metabolites({a2: 1.0, b2: -1.0}); r2.bounds = (0.0, 10.0)
+    p2 = cobra.Reaction("P"); p2.add_metabolites({b2: -1.0}); p2.bounds = (0.0, 1000.0)
+    ec.add_reactions([r2, p2])
+
+    result = map_rxns_to_conv(ec, conv, np.array([5.0, 3.0]))
+    assert list(result.mapped_flux) == [-5.0, 3.0]
+    two_scenarios = map_rxns_to_conv(ec, conv, np.array([[5.0, 1.0], [3.0, 2.0]]))
+    assert two_scenarios.mapped_flux.tolist() == [[-5.0, -1.0], [3.0, 2.0]]

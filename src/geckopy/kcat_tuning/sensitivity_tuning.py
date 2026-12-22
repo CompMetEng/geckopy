@@ -42,6 +42,7 @@ from ..ec_model.constants import (
 from ..ec_model.pipeline.apply_kcat import apply_kcat_constraints
 from ..ec_model.pipeline.populate_ec import split_light_rxn_id
 from ..gather_kcats.kcat_source_format import format_kcat_source, parse_kcat_source
+from ._restore import restore_on_error
 from .corrections import Correction, corrections as build_corrections
 
 if TYPE_CHECKING:
@@ -198,10 +199,11 @@ def sensitivity_tuning(
     7. Re-applies kcat constraints for that single reaction.
 
     On a gecko-light model each iteration instead selects the reaction with
-    the most flux through the protein pool, multiplies the kcat of all its
-    isozyme rows by ``fold_change`` and re-applies the constraint of that
-    reaction; the tuning status of ``ec.source`` is extended for each of those
-    rows as above.
+    the most flux through the protein pool, multiplies the kcat of its isozyme
+    row with the lowest MW/kcat, which sets the enzyme cost of the reaction,
+    by ``fold_change`` and re-applies the constraint of that reaction; the
+    tuning status of ``ec.source`` is extended for that row as above. The
+    other isozyme rows keep their kcat.
 
     Ported from GECKO MATLAB:
     src/kcat_tuning/sensitivityTuning.m.
@@ -234,7 +236,8 @@ def sensitivity_tuning(
         applied if the measured oxygen flux is 0, ``change_protein_biomass`` is
         applied if the protein content is measured, and each other measured
         exchange flux of 0 or more (below 1000) is an upper bound, increased by
-        ``bound_tolerance``.
+        ``bound_tolerance``. A condition with an oxygen flux of 0 logs a warning when
+        ``make_anaerobic`` is not given: the condition is then simulated with oxygen.
     experiment_data
         :class:`~raven_toolbox.experiments.ExperimentData` of the measured
         conditions (default: read from the ``data`` folder of the model adapter
@@ -304,57 +307,59 @@ def sensitivity_tuning(
     bio_rxn_id = bio_rxn
     if bio_rxn_id is None and model.adapter is not None:
         bio_rxn_id = model.adapter.params.bio_rxn
-    if bio_rxn_id:
-        model.objective = bio_rxn_id
+    with restore_on_error(model, objective=True):
+        if bio_rxn_id:
+            model.objective = bio_rxn_id
 
-    def resolve(target: Optional[float]) -> float:
-        if target is not None:
-            return float(target)
-        from ..adapter import resolve_gr_exp
-        return float(resolve_gr_exp(
-            model,
-            purpose="sensitivity_tuning needs `desired_growth_rate` "
-            "(pass it explicitly, or set gr_exp in the adapter)",
-        ))
+        def resolve(target: Optional[float]) -> float:
+            if target is not None:
+                return float(target)
+            from ..adapter import resolve_gr_exp
+            return float(resolve_gr_exp(
+                model,
+                purpose="sensitivity_tuning needs `desired_growth_rate` "
+                "(pass it explicitly, or set gr_exp in the adapter)",
+            ))
 
-    loop_args = dict(
-        fold_change=fold_change, prot_to_ignore=prot_to_ignore,
-        max_iterations=max_iterations, verbose=verbose, constrained=constrained,
-    )
-    if not constrained:
-        result, _ = _tune_loop(model, desired_growth_rate=resolve(desired_growth_rate), **loop_args)
-    else:
-        input_kcat = np.array(model.ec.kcat, dtype=float)
-        state = _snapshot(model)
-        try:
-            constraints, condition_growth = _constrain(
-                model, zero_flux=zero_flux, max_flux=max_flux, condition=condition,
-                experiment_data=experiment_data, bound_tolerance=bound_tolerance,
-                make_anaerobic=make_anaerobic, change_protein_biomass=change_protein_biomass,
-            )
-            target = desired_growth_rate
-            if target is None and condition_growth is not None and not np.isnan(condition_growth):
-                target = condition_growth
-            target = resolve(target)
-            if verbose:
-                logger.info(
-                    "sensitivity_tuning: tuning with %d constrained reaction(s) to a growth rate of %g",
-                    len(constraints), target,
+        loop_args = dict(
+            fold_change=fold_change, prot_to_ignore=prot_to_ignore,
+            max_iterations=max_iterations, verbose=verbose, constrained=constrained,
+        )
+        if not constrained:
+            result, _ = _tune_loop(model, desired_growth_rate=resolve(desired_growth_rate), **loop_args)
+        else:
+            input_kcat = np.array(model.ec.kcat, dtype=float)
+            state = _snapshot(model)
+            try:
+                constraints, condition_growth = _constrain(
+                    model, zero_flux=zero_flux, max_flux=max_flux, condition=condition,
+                    experiment_data=experiment_data, bound_tolerance=bound_tolerance,
+                    make_anaerobic=make_anaerobic, change_protein_biomass=change_protein_biomass,
                 )
-            result, growth = _tune_loop(model, desired_growth_rate=target, **loop_args)
-        finally:
-            # The bounds and the changes of the condition are undone; the
-            # reactions whose kcat constraint changed keep their stoichiometry.
-            tuned = np.flatnonzero(np.asarray(model.ec.kcat, dtype=float) != input_kcat)
-            _restore(model, state, {_model_rxn_id(model, model.ec.rxns[i]) for i in tuned})
-        result.constraints = constraints
-        result.growth = growth
-        result.reached = bool(growth >= target)
-        if not result.reached:
-            logger.warning(
-                "sensitivity_tuning: with the constraints, the model reaches a growth rate of %g and not %g.",
-                growth, target,
-            )
+                target = desired_growth_rate
+                if target is None and condition_growth is not None and not np.isnan(condition_growth):
+                    target = condition_growth
+                target = resolve(target)
+                if verbose:
+                    logger.info(
+                        "sensitivity_tuning: tuning with %d constrained reaction(s) to a growth rate of %g",
+                        len(constraints), target,
+                    )
+                result, growth = _tune_loop(model, desired_growth_rate=target, **loop_args)
+            finally:
+                # The bounds and the changes of the condition are undone; the
+                # reactions whose kcat constraint changed keep their stoichiometry.
+                kcat = np.asarray(model.ec.kcat, dtype=float)
+                tuned = np.flatnonzero((kcat != input_kcat) & ~(np.isnan(kcat) & np.isnan(input_kcat)))
+                _restore(model, state, {_model_rxn_id(model, model.ec.rxns[i]) for i in tuned})
+            result.constraints = constraints
+            result.growth = growth
+            result.reached = bool(growth >= target)
+            if not result.reached:
+                logger.warning(
+                    "sensitivity_tuning: with the constraints, the model reaches a growth rate of %g and not %g.",
+                    growth, target,
+                )
     if evidence:
         from ..gather_kcats.evidence import kcat_evidence
 
@@ -489,8 +494,14 @@ def _apply_condition(
     for rxn in _find_reactions(model, sorted(sources), exact=True):
         rxn.lower_bound = 0.0
     model.reactions.get_by_id(carbon).lower_bound = float(measured[carbon_col])
-    if "oxygen" in exch_mets and measured[exch_mets.index("oxygen")] == 0.0 and make_anaerobic is not None:
-        make_anaerobic(model)
+    if "oxygen" in exch_mets and measured[exch_mets.index("oxygen")] == 0.0:
+        if make_anaerobic is None:
+            logger.warning(
+                "sensitivity_tuning: the oxygen flux of condition %d (%s) is 0, but make_anaerobic is not "
+                "given: the condition is simulated with oxygen.", index, flux_data.conds[index],
+            )
+        else:
+            make_anaerobic(model)
     p_tot = float(flux_data.p_tot[index])
     if not (np.isnan(p_tot) or p_tot == 0.0) and change_protein_biomass is not None:
         change_protein_biomass(model, p_tot)
@@ -563,8 +574,8 @@ def _tune_loop(
         ignore_rxn_ids = set()
 
     last_growth = float("nan")
-    # Indices into model.ec.rxns; on a light model the first isozyme row of
-    # each tuned reaction.
+    # Indices into model.ec.rxns; on a light model the isozyme row that was
+    # increased in each tuned reaction.
     tuned_ec_indices: list[int] = []
     iteration = 1
 
@@ -603,13 +614,11 @@ def _tune_loop(
                     "pool; cannot continue tuning."
                 )
                 break
-            ec_rows = step
-            for i in ec_rows:
-                _mark_tuned(model, i)
-                model.ec.kcat[i] = float(model.ec.kcat[i]) * fold_change
-            apply_kcat_constraints(model, update_rxns=[model.ec.rxns[ec_rows[0]]])
-            if ec_rows[0] not in tuned_ec_indices:
-                tuned_ec_indices.append(ec_rows[0])
+            _mark_tuned(model, step)
+            model.ec.kcat[step] = float(model.ec.kcat[step]) * fold_change
+            apply_kcat_constraints(model, update_rxns=[model.ec.rxns[step]])
+            if step not in tuned_ec_indices:
+                tuned_ec_indices.append(step)
             continue
 
         # Pick the usage rxn with the largest flux (the most produced enzyme),
@@ -761,9 +770,11 @@ def _light_rxns_of_enzymes(
 
 def _light_step(
     model: "EcModel", sol, ignore_rxn_ids: set[str],
-) -> Optional[list[int]]:
-    """The ec rows of the reaction with the most flux through the protein
-    pool (gecko-light), or ``None`` when no reaction draws on it."""
+) -> Optional[int]:
+    """The ec row to increase for the reaction with the most flux through the
+    protein pool (gecko-light): its isozyme row with the lowest MW/kcat, as
+    selected by ``apply_kcat_constraints``. ``None`` when no reaction draws on
+    the pool."""
     pool = model.metabolites.get_by_id(POOL_ID)
     candidates = [r for r in model.reactions if r.id not in ignore_rxn_ids and pool in r.metabolites]
     values = [r.metabolites[pool] * float(sol.fluxes.get(r.id, 0.0)) for r in candidates]
@@ -774,7 +785,18 @@ def _light_step(
         i for i, ec_id in enumerate(model.ec.rxns)
         if split_light_rxn_id(ec_id)[1] == best_id
     ]
-    return rows or None
+    if not rows:
+        return None
+    enz_mat = model.ec.rxn_enz_mat.tocsr()
+    mw = np.nan_to_num(model.ec.mw, nan=0.0)  # an enzyme without molecular weight counts as 0
+
+    def cost(i: int) -> float:
+        row = enz_mat.getrow(i)
+        mass = float(np.sum(row.data * mw[row.indices]))
+        kcat = float(model.ec.kcat[i])
+        return mass / kcat if kcat > 0 and mass > 0 else float("inf")
+
+    return min(rows, key=cost)
 
 
 def _build_result(

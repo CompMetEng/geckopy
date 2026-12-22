@@ -89,6 +89,7 @@ from cobra.util import ProcessPool
 from ...utilities.solver_check import warn_on_glpk
 from ...ec_model.pipeline.apply_kcat import apply_kcat_constraints
 from ...gather_kcats.kcat_source_format import format_kcat_source, parse_kcat_source
+from .._restore import restore_on_error
 from ..corrections import Correction, corrections as build_corrections
 from raven_toolbox.experiments import (
     ExperimentData,
@@ -388,15 +389,16 @@ def screen_kcat_leverage(
         vectors.append(dn)
 
     if n_proc == 1:
-        rmses = [
-            _score_kcat_vector(
-                model, tunable_idx, ec_rxn_ids_tunable, experiment_data, carbon_weights,
-                bio_rxn, v, make_anaerobic=make_anaerobic,
-                change_protein_biomass=change_protein_biomass,
-                max_growth_weight=params.max_growth_weight,
-            )[1]
-            for v in vectors
-        ]
+        with restore_on_error(model):
+            rmses = [
+                _score_kcat_vector(
+                    model, tunable_idx, ec_rxn_ids_tunable, experiment_data, carbon_weights,
+                    bio_rxn, v, make_anaerobic=make_anaerobic,
+                    change_protein_biomass=change_protein_biomass,
+                    max_growth_weight=params.max_growth_weight,
+                )[1]
+                for v in vectors
+            ]
     else:
         with ProcessPool(
             n_proc, initializer=_init_worker,
@@ -460,10 +462,20 @@ def select_tunable_mask(
     :func:`screen_kcat_leverage`'s own curve before trusting it on a
     new model.
 
+    When the total leverage of ``screen`` is zero, no kcat has an effect
+    on the score: the mask is empty and a warning is given.
+
     Pure and cheap -- no simulation, only ``screen`` is read.
     """
     mask = np.zeros(len(model.ec.rxns), dtype=bool)
     if screen.empty:
+        return mask
+    if not (screen["cum_leverage_share"] > 0).any():
+        warnings.warn(
+            "No kcat has an effect on the score (the total leverage of the screen is "
+            "zero); the mask is empty.",
+            UserWarning, stacklevel=2,
+        )
         return mask
     prev_cum = screen["cum_leverage_share"].shift(1, fill_value=0.0)
     keep = prev_cum < target_impact_share
@@ -585,6 +597,11 @@ def cmaes_kcat_tuning(
             )
         tunable_mask = select_tunable_mask(
             model, screen, target_impact_share=target_impact_share)
+        if not tunable_mask.any():
+            raise ValueError(
+                "No kcat is tunable: the screen found no kcat with an effect on the "
+                "score. Check the experiment data and the objective."
+            )
 
     (tunable_idx, ec_rxn_ids_tunable, kcat0, groups, sigma0_log, carbon_weights,
      tie_map) = _tunable_context(
@@ -656,7 +673,7 @@ def cmaes_kcat_tuning(
         chunk = max(1, len(cols) // (n_proc * 4))
         return np.array(pool.map(_score_worker, cols, chunksize=chunk))
 
-    with pool_cm as pool:
+    with pool_cm as pool, restore_on_error(model):
         obj0, rmse0 = _score_batch(kcat0.reshape(-1, 1), pool)[0]
         best_obj, best_rmse, best_vec = float(obj0), float(rmse0), kcat0.copy()
 
@@ -803,6 +820,11 @@ def tune_prior_penalty_weight(
             )
         tunable_mask = select_tunable_mask(
             model, screen, target_impact_share=target_impact_share)
+        if not tunable_mask.any():
+            raise ValueError(
+                "No kcat is tunable: the screen found no kcat with an effect on the "
+                "score. Check the experiment data and the objective."
+            )
 
     prior_kcat = model.ec.kcat.copy()
     prior_source = list(model.ec.source)

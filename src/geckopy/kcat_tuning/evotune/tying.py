@@ -19,6 +19,7 @@ different routes is a coincidence, not an indistinguishability.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Optional, Sequence
 
@@ -27,11 +28,16 @@ import numpy as np
 # Isozyme copies of a reaction have this suffix; the text before it is
 # the reaction they share.
 ISOZYME_SUFFIX = "_EXP_"
+# Isozyme rows of a light model start with a three-digit counter and have no suffix.
+_LIGHT_PREFIX = re.compile(r"^\d{3}_")
 
 
 def base_reaction(rxn_id: str) -> str:
-    """The reaction an ``ec.rxns`` entry belongs to, suffix removed."""
-    return rxn_id.split(ISOZYME_SUFFIX)[0]
+    """The reaction an ``ec.rxns`` entry belongs to, suffix or prefix removed."""
+    parts = rxn_id.split(ISOZYME_SUFFIX)
+    if len(parts) == 1:
+        return _LIGHT_PREFIX.sub("", parts[0])
+    return parts[0]
 
 
 def isozyme_tie_map(

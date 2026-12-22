@@ -236,3 +236,29 @@ def test_parallel_matches_serial():
         fva_parallel["max_flux"].values,
         atol=1e-6,
     )
+
+
+def test_range_of_a_backwards_only_reaction_is_given_in_the_conventional_direction():
+    """EX_A has the range [-10, 0] in the conventional model and is stored with negated
+    stoichiometry and bounds [0, 10] in the ec model. Its range in the conventional model is
+    the negative of the ec range with minimum and maximum swapped: -10 to 0. TR_A, which is
+    not turned round, keeps 0 to 10."""
+    conv = cobra.Model("conv")
+    a_e, a_c = cobra.Metabolite("A_e"), cobra.Metabolite("A_c")
+    ex = cobra.Reaction("EX_A"); ex.add_metabolites({a_e: -1.0}); ex.bounds = (-10.0, 0.0)
+    tr = cobra.Reaction("TR_A"); tr.add_metabolites({a_e: -1.0, a_c: 1.0}); tr.bounds = (0.0, 1000.0)
+    sk = cobra.Reaction("SK_A"); sk.add_metabolites({a_c: -1.0}); sk.bounds = (0.0, 1000.0)
+    conv.add_reactions([ex, tr, sk])
+
+    ec = EcModel("ec")
+    a_e2, a_c2 = cobra.Metabolite("A_e"), cobra.Metabolite("A_c")
+    ex2 = cobra.Reaction("EX_A"); ex2.add_metabolites({a_e2: 1.0}); ex2.bounds = (0.0, 10.0)
+    tr2 = cobra.Reaction("TR_A"); tr2.add_metabolites({a_e2: -1.0, a_c2: 1.0}); tr2.bounds = (0.0, 1000.0)
+    sk2 = cobra.Reaction("SK_A"); sk2.add_metabolites({a_c2: -1.0}); sk2.bounds = (0.0, 1000.0)
+    ec.add_reactions([ex2, tr2, sk2])
+
+    df = ec_fva(ec, conv, progress=False, n_proc=1)
+    assert df.loc["EX_A", "min_flux"] == pytest.approx(-10.0)
+    assert df.loc["EX_A", "max_flux"] == pytest.approx(0.0)
+    assert df.loc["TR_A", "min_flux"] == pytest.approx(0.0)
+    assert df.loc["TR_A", "max_flux"] == pytest.approx(10.0)

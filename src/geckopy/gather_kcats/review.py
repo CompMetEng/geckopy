@@ -25,26 +25,14 @@ them separately fills the report with duplicates of one decision.
 """
 from __future__ import annotations
 
-import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, fields
 from typing import Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 
-from ..kcat_tuning.evotune.tying import (
-    base_reaction, isozyme_tie_map,
-)
+from ..kcat_tuning.evotune.tying import base_reaction, isozyme_tie_map
 from .kcat_source_format import parse_kcat_source
-
-_LIGHT_PREFIX = re.compile(r"^\d{3}_")
-
-
-def _base(rxn_id: object) -> str:
-    """The reaction an ec.rxns entry belongs to: the ``_EXP_<n>`` suffix of a full
-    model and the ``###_`` prefix of a light model removed."""
-    return _LIGHT_PREFIX.sub("", base_reaction(str(rxn_id)))
-
 
 #: Checks reported unless asked for explicitly. ``standard`` values are a
 #: deliberate fallback and ``tied`` groups are unresolvable by design, so
@@ -152,14 +140,14 @@ def review_assignment(
     per_reaction = defaultdict(set)
     for i, rxn_id in enumerate(rxn_ids):
         per_reaction[round(float(np.log(kcats[i])), 9) if kcats[i] > 0 else None
-                     ].add(_base(rxn_id))
+                     ].add(base_reaction(str(rxn_id)))
     reuse = {k: len(v) for k, v in per_reaction.items()}
 
     enzyme_rxns = defaultdict(set)
     if enzymes is not None:
         for i, prots in enumerate(enzymes):
             for p in prots:
-                enzyme_rxns[p].add(_base(rxn_ids[i]))
+                enzyme_rxns[p].add(base_reaction(str(rxn_ids[i])))
 
     out: list[Finding] = []
     for rep, idx in members.items():
@@ -210,7 +198,7 @@ def review_assignment(
         if enzymes is not None:
             for p in enzymes[i]:
                 others |= enzyme_rxns[p]
-        others.discard(_base(rxn_ids[i]))
+        others.discard(base_reaction(str(rxn_ids[i])))
         out.append(Finding(
             rxn_id=str(rxn_ids[i]),
             name="" if names is None else str(names[i]),

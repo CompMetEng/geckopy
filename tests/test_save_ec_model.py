@@ -162,6 +162,15 @@ def test_explicit_relative_filename(tmp_path):
     assert written.is_file()
 
 
+def test_filename_without_extension_is_saved_as_yaml(tmp_path):
+    """A name without an extension gets .yml, as saveEcModel does."""
+    adapter = _adapter(tmp_path)
+    model = _build_full_ec_model(adapter)
+    written = save_ec_model(model, "myModel")
+    assert written == tmp_path / "models" / "myModel.yml"
+    assert written.is_file()
+
+
 def test_absolute_path_does_not_require_adapter(tmp_path):
     adapter = _adapter(tmp_path)
     model = _build_full_ec_model(adapter)

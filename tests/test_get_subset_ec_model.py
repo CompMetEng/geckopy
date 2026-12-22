@@ -514,6 +514,37 @@ def test_light_model_keeps_ec_rows_of_kept_reactions(tmp_path):
     assert result.ec.rxn_enz_mat.shape == (1, 2)
 
 
+def test_light_model_drops_isozyme_row_that_lost_a_subunit(tmp_path):
+    """R2 is ``g1 and g2 or g3``, with the ec rows 001_R2 {g1, g2} and
+    002_R2 {g3}. The context model lacks g2, so R2 keeps the isozyme g3 only:
+    the row 001_R2 is removed and 002_R2 remains. The columns left are g1, g3."""
+    big = _build_light_big_ec_model(_adapter(tmp_path))
+    mat = sparse.lil_matrix((3, 3), dtype=float)
+    mat[0, 0] = 1.0
+    mat[1, 0] = 1.0
+    mat[1, 1] = 1.0
+    mat[2, 2] = 1.0
+    big.ec.rxns = ["001_R1", "001_R2", "002_R2"]
+    big.ec.kcat = np.array([1.0, 2.0, 3.0])
+    big.ec.source = ["initial"] * 3
+    big.ec.notes = [""] * 3
+    big.ec.eccodes = ["1.1.1.1", "2.2.2.2", "2.2.2.2"]
+    big.ec.rxn_enz_mat = mat.tocsr()
+    small = cobra.Model("small")
+    for rid, rule in (("R1", "g1"), ("R2", "g3")):
+        rxn = cobra.Reaction(rid)
+        rxn.gene_reaction_rule = rule
+        small.add_reactions([rxn])
+    result = get_subset_ec_model(big, small)
+
+    assert result.ec.genes == ["g1", "g3"]
+    assert result.ec.rxns == ["001_R1", "002_R2"]
+    np.testing.assert_array_equal(result.ec.kcat, [1.0, 3.0])
+    np.testing.assert_array_equal(
+        result.ec.rxn_enz_mat.toarray(), [[1.0, 0.0], [0.0, 1.0]],
+    )
+
+
 def test_identity_subset_of_light_model_is_a_copy(tmp_path):
     big = _build_light_big_ec_model(_adapter(tmp_path))
     small = cobra.Model("small")

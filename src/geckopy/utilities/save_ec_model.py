@@ -9,7 +9,8 @@ top-level sections.
 
 geckopy keeps three application-level concerns:
 
-1. **File-extension validation** — only ``.yml`` / ``.yaml`` is accepted.
+1. **File-extension validation** — only ``.yml`` / ``.yaml`` is accepted; a name
+   without an extension gets ``.yml``.
    SBML ecModel I/O has been removed; raise a helpful ValueError if the
    caller passes ``.xml`` / ``.sbml``.
 2. **Adapter-aware path resolution** — relative filenames resolve under
@@ -61,7 +62,8 @@ def save_ec_model(
         rejected because they're almost always a bug — you probably
         forgot to run ``make_ec_model`` first.
     filename
-        Destination path. If ``None``, defaults to ``ecModel.yml``.
+        Destination path. If ``None``, defaults to ``ecModel.yml``. A
+        name without an extension gets ``.yml`` appended.
         Relative paths resolve against
         ``<adapter.params.path>/models/<filename>``; absolute paths are
         used as-is.
@@ -116,6 +118,8 @@ def _resolve_path(
     if filename is None:
         filename = _DEFAULT_FILENAME
     path = Path(filename)
+    if path.suffix == "":
+        path = path.with_name(path.name + ".yml")
     if path.suffix.lower() not in _YAML_SUFFIXES:
         raise ValueError(
             "ecModels are saved as YAML only (.yml/.yaml). Got: "

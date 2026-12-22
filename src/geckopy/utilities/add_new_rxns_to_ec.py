@@ -41,7 +41,7 @@ class NewEnzyme:
     gene
         Gene ID for `model.genes` and the usage rxn's GPR.
     mw
-        Molecular weight (g/mmol) for `model.ec.mw`.
+        Molecular weight in Da (g/mol) for `model.ec.mw`.
     """
 
     enzyme: str
@@ -78,8 +78,11 @@ def add_new_rxns_to_ec(
 
     For each new reaction, the function:
 
-    * Splits a reversible reaction (`lower_bound < 0`) into a forward
-      copy plus a `_REV` copy with negated stoichiometry.
+    * Splits a reversible reaction (`lower_bound < 0 < upper_bound`) into a
+      forward copy plus a `_REV` copy with negated stoichiometry.
+    * Turns a reaction that can only carry negative flux (`lower_bound < 0`
+      and `upper_bound <= 0`) round: one forward reaction with negated
+      stoichiometry and bounds `(-upper_bound, -lower_bound)`.
     * Splits an OR-of-ANDs GPR into one `_EXP_<n>` copy per AND-clause
       using the same DNF logic as `expand_model`.
 
@@ -129,7 +132,9 @@ def add_new_rxns_to_ec(
         If `model.ec.gecko_light` is True.
     ValueError
         If a gene referenced in a new rxn's GPR is missing from
-        both `model.genes` and `new_enzymes`.
+        both `model.genes` and `new_enzymes`, or is in `model.genes` but
+        has no enzyme in `model.ec.genes` and is not in `new_enzymes`.
+        Both are raised before the model is changed.
     """
     if model.ec.gecko_light:
         raise NotImplementedError(
@@ -217,8 +222,11 @@ def _validate_genes_present(
 ) -> None:
     """Every gene in any new_rxn's GPR must already be in
     `model.genes` or about to be added via `new_enzymes`."""
-    available = {g.id for g in model.genes} | {e.gene for e in new_enzymes}
+    new_genes = {e.gene for e in new_enzymes}
+    available = {g.id for g in model.genes} | new_genes
+    with_enzyme = set(model.ec.genes) | new_genes
     missing: set[str] = set()
+    no_enzyme: set[str] = set()
     for rxn in new_rxns:
         if not rxn.gene_reaction_rule:
             continue
@@ -226,11 +234,19 @@ def _validate_genes_present(
         for gene_name in gpr.genes:
             if gene_name not in available:
                 missing.add(gene_name)
+            elif gene_name not in with_enzyme:
+                no_enzyme.add(gene_name)
     if missing:
         raise ValueError(
             f"Genes referenced in new_rxns' GPRs are missing from the "
             f"model and were not added via new_enzymes: "
             f"{sorted(missing)}"
+        )
+    if no_enzyme:
+        raise ValueError(
+            f"Genes referenced in new_rxns' GPRs have no enzyme in "
+            f"model.ec and were not added via new_enzymes: "
+            f"{sorted(no_enzyme)}"
         )
 
 
@@ -240,9 +256,10 @@ def _add_protein_pseudometabolites(
     comp_id: str,
 ) -> None:
     new_mets = []
+    existing_mets = {m.id for m in model.metabolites}
     for e in new_enzymes:
         met_id = f"{PROT_PREFIX}{e.enzyme}"
-        if met_id in {m.id for m in model.metabolites}:
+        if met_id in existing_mets:
             continue
         m = cobra.Metabolite(met_id, name=met_id, compartment=comp_id)
         m.annotation["sbo"] = "SBO:0000252"
@@ -256,6 +273,8 @@ def _expand_new_rxn(rxn: cobra.Reaction) -> list[cobra.Reaction]:
     """Apply isozyme + reversibility splitting and return the
     resulting cobra.Reaction objects (with the same stoichiometry,
     name, etc.)."""
+    if rxn.lower_bound < 0 and rxn.upper_bound <= 0:
+        rxn = _turn_round(rxn)
     is_reversible = rxn.lower_bound < 0
     if rxn.gene_reaction_rule:
         clauses = gpr_to_dnf(rxn.gpr)
@@ -280,6 +299,17 @@ def _expand_new_rxn(rxn: cobra.Reaction) -> list[cobra.Reaction]:
                 )
                 out.append(rev)
     return out
+
+
+def _turn_round(rxn: cobra.Reaction) -> cobra.Reaction:
+    """Copy of a reaction that carries only negative flux, as a forward
+    reaction: negated stoichiometry, bounds ``(-ub, -lb)``."""
+    new = cobra.Reaction(id=rxn.id, name=rxn.name)
+    new.add_metabolites({m: -c for m, c in rxn.metabolites.items()})
+    new.bounds = (0.0 - rxn.upper_bound, -rxn.lower_bound)
+    if rxn.gene_reaction_rule:
+        new.gene_reaction_rule = rxn.gene_reaction_rule
+    return new
 
 
 def _clone_forward(
@@ -327,9 +357,10 @@ def _add_usage_reactions(
 ) -> None:
     pool = model.metabolites.get_by_id(POOL_ID)
     new_rxns = []
+    existing_rxns = {r.id for r in model.reactions}
     for e in new_enzymes:
         rxn_id = f"{USAGE_PREFIX}{e.enzyme}"
-        if rxn_id in {r.id for r in model.reactions}:
+        if rxn_id in existing_rxns:
             continue
         prot_met = model.metabolites.get_by_id(f"{PROT_PREFIX}{e.enzyme}")
         rxn = cobra.Reaction(rxn_id, name=rxn_id)
@@ -383,9 +414,8 @@ def _extend_ec_per_rxn_fields(
     new_row_block = sparse.lil_matrix((n_new, n_enz), dtype=float)
     for i, rxn in enumerate(rxns_with_gpr):
         # Each post-split rxn has a single AND-clause GPR.
-        gene_names = [g.strip() for g in rxn.gene_reaction_rule.split(" and ")]
-        for g in gene_names:
-            j = enz_index.get(g)
+        for g in rxn.genes:
+            j = enz_index.get(g.id)
             if j is not None:
                 new_row_block[i, j] = 1.0
 

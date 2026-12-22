@@ -219,18 +219,21 @@ def test_does_not_touch_blocked_reactions():
     assert inverted == []
 
 
-def test_does_not_touch_negative_only_reactions_with_nonzero_ub():
-    """lb < 0 and ub < 0 (both negative) should not be inverted -- only
-    lb < 0 with ub == 0 exactly triggers inversion."""
+def test_inverts_reaction_with_both_bounds_negative():
+    """lb < 0 and ub < 0: the reaction carries flux from B to A between 100
+    and 1000, so it is turned round into a forward reaction with negated
+    stoichiometry and bounds [-ub, -lb] = [100, 1000]."""
     model = _build_model_with_bounds([
         ("r1", {"A": -1.0, "B": 1.0}, -1000.0, -100.0),
     ])
 
     inverted = invert_backwards_only_reactions(model)
-    assert inverted == []
+    assert inverted == ["r1"]
     r1 = model.reactions.get_by_id("r1")
-    assert r1.lower_bound == -1000.0
-    assert r1.upper_bound == -100.0
+    assert r1.lower_bound == 100.0
+    assert r1.upper_bound == 1000.0
+    stoich = {m.id: c for m, c in r1.metabolites.items()}
+    assert stoich == {"A": 1.0, "B": -1.0}
 
 
 def test_inverts_multiple_reactions_independently():

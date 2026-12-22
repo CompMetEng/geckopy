@@ -95,12 +95,20 @@ def test_a_model_without_genes_is_refused(light):
 # --------------------------------------------------------------------------- #
 
 @pytest.mark.parametrize("light", [False, True])
-def test_a_reaction_with_both_bounds_negative_is_not_split(light):
+def test_a_reaction_with_both_bounds_negative_is_turned_round(light):
+    """R3 runs backwards only, with bounds [-10, -1]: it is stored with negated
+    stoichiometry and bounds [1, 10], without an R3_REV."""
+    before = {}
     def edit(model):
-        model.reactions.get_by_id("R3").bounds = (-10.0, -1.0)
+        rxn = model.reactions.get_by_id("R3")
+        rxn.bounds = (-10.0, -1.0)
+        before.update({m.id: c for m, c in rxn.metabolites.items()})
     ec_model = _build(edit, light=light)
     assert "R3_REV" not in ec_model.reactions
-    assert ec_model.reactions.get_by_id("R3").bounds == (-10.0, -1.0)
+    rxn = ec_model.reactions.get_by_id("R3")
+    assert rxn.bounds == (1.0, 10.0)
+    after = {m.id: c for m, c in rxn.metabolites.items() if not m.id.startswith("prot_")}
+    assert after == {m: -c for m, c in before.items()}
 
 
 def _add_sink(model):

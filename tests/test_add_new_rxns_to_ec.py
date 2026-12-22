@@ -340,3 +340,86 @@ def test_reaction_with_genes_that_already_have_enzymes_is_added(tmp_path):
     assert result.enz_added == []
     assert len(model.ec.enzymes) == n_enzymes
     assert "R_AX" in model.ec.rxns
+
+
+# --------------------------------------------------------------------------- #
+# Nested AND rule, negative bounds, genes without an enzyme
+# --------------------------------------------------------------------------- #
+
+def _model_with_metabolites(tmp_path):
+    adapter = _adapter(tmp_path)
+    model = _build_base_model(adapter)
+    A_c = model.metabolites.get_by_id("A_c")
+    B_c = cobra.Metabolite("B_c", compartment="c")
+    model.add_metabolites([B_c])
+    return model, A_c, B_c
+
+
+def test_nested_and_rule_couples_every_gene(tmp_path):
+    """``(g_X and g_Y) and g_Z`` is one clause of three genes: the new row of
+    rxn_enz_mat has a 1 in the columns of all three."""
+    model, A_c, B_c = _model_with_metabolites(tmp_path)
+    enzymes = [
+        NewEnzyme(enzyme="Y", gene="g_Y", mw=50.0),
+        NewEnzyme(enzyme="Z", gene="g_Z", mw=60.0),
+    ]
+    rxn = _make_rxn(
+        "R_AB", metabolites={A_c: -1.0, B_c: 1.0},
+        gpr="(g_X and g_Y) and g_Z",
+    )
+    add_new_rxns_to_ec(model, [rxn], enzymes)
+
+    row = model.ec.rxn_enz_mat.toarray()[model.ec.rxns.index("R_AB")]
+    assert model.ec.genes == ["g_X", "g_Y", "g_Z"]
+    assert row.tolist() == [1.0, 1.0, 1.0]
+
+
+def test_both_bounds_negative_gives_one_forward_reaction(tmp_path):
+    """A reaction with bounds (-10, -1) carries between 1 and 10 of flux in
+    the direction opposite to its equation: one forward reaction with the
+    stoichiometry negated (A +1, B -1) and bounds (1, 10), without _REV."""
+    model, A_c, B_c = _model_with_metabolites(tmp_path)
+    rxn = _make_rxn(
+        "R_neg", metabolites={A_c: -1.0, B_c: 1.0}, gpr="g_X", lb=-10.0, ub=-1.0,
+    )
+    result = add_new_rxns_to_ec(model, [rxn], [])
+
+    assert result.rxns_added == ["R_neg"]
+    new = model.reactions.get_by_id("R_neg")
+    assert new.bounds == (1.0, 10.0)
+    assert {m.id: c for m, c in new.metabolites.items()} == {"A_c": 1.0, "B_c": -1.0}
+    assert "R_neg" in model.ec.rxns
+
+
+def test_backwards_only_reaction_gives_one_forward_reaction(tmp_path):
+    """Bounds (-10, 0): one forward reaction with negated stoichiometry and
+    bounds (0, 10), and no dead forward copy next to a _REV reaction."""
+    model, A_c, B_c = _model_with_metabolites(tmp_path)
+    rxn = _make_rxn(
+        "R_back", metabolites={A_c: -1.0, B_c: 1.0}, gpr="g_X", lb=-10.0, ub=0.0,
+    )
+    result = add_new_rxns_to_ec(model, [rxn], [])
+
+    assert result.rxns_added == ["R_back"]
+    new = model.reactions.get_by_id("R_back")
+    assert new.bounds == (0.0, 10.0)
+    assert {m.id: c for m, c in new.metabolites.items()} == {"A_c": 1.0, "B_c": -1.0}
+
+
+def test_gene_without_enzyme_raises_before_changes(tmp_path):
+    """g_Z is in the model but has no enzyme: the error names it and the model
+    is not changed."""
+    model, A_c, B_c = _model_with_metabolites(tmp_path)
+    model.genes.append(cobra.Gene("g_Z"))
+    n_rxns = len(model.reactions)
+    n_mets = len(model.metabolites)
+    enzymes = [NewEnzyme(enzyme="Y", gene="g_Y", mw=50.0)]
+    rxn = _make_rxn(
+        "R_AY", metabolites={A_c: -1.0, B_c: 1.0}, gpr="g_Y and g_Z",
+    )
+    with pytest.raises(ValueError, match="no enzyme.*g_Z"):
+        add_new_rxns_to_ec(model, [rxn], enzymes)
+
+    assert len(model.reactions) == n_rxns
+    assert len(model.metabolites) == n_mets
+    assert model.ec.enzymes == ["X"]

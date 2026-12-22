@@ -99,3 +99,14 @@ def test_dataframe_supports_natural_pandas_idioms():
     sorted_df = df.sort_values("kcat", ascending=False)
     assert sorted_df["rxn_id"].iloc[0] == "R2_EXP_1"
     assert sorted_df["rxn_id"].iloc[1] == "R2_REV_EXP_1"
+
+
+def test_light_model_returns_model_reaction_ids():
+    """In a light model P4 is coupled to the ec row 001_R3 of reaction R3."""
+    adapter = ModelAdapter.from_folder(EXAMPLE_DIR)
+    cobra_model = cobra.io.read_sbml_model(str(adapter.params.conv_gem))
+    light = make_ec_model(cobra_model, adapter, gecko_light=True)
+    df = get_reactions_from_enzyme(light, "P4")
+    assert df["rxn_id"].tolist() == ["R3"]
+    assert df["gpr"].tolist() == ["G4"]
+    assert df["name"].tolist() == [light.reactions.get_by_id("R3").name or ""]

@@ -6,7 +6,6 @@ src/change_model/getSubsetEcModel.m.
 from __future__ import annotations
 
 import contextlib
-import copy
 import logging
 from typing import TYPE_CHECKING
 
@@ -58,7 +57,8 @@ def get_subset_ec_model(
        reactions the removal blocks go, and the genes leave the rule of
        every reaction that survives (an isozyme remains).
     4. Trim the corresponding columns of
-       ``model.ec.genes/enzymes/mw/sequence/concs/rxn_enz_mat``.
+       ``model.ec.genes/enzymes/mw/sequence/concs/rxn_enz_mat``. An ec row
+       that uses a removed enzyme is dropped in step 7.
     5. Remove reactions whose canonicalised id is not in
        ``small_gem.reactions``, except ``usage_prot_*`` and
        ``prot_pool_exchange`` which are always preserved.
@@ -127,10 +127,9 @@ def get_subset_ec_model(
                 break
 
     # --- 3. Copy the model ---
-    # cobra.Model.copy() does not treat the `ec` substructure specially, so
-    # deep-copy it explicitly to avoid mutating the input model.
+    # EcModel.copy() deep-copies the `ec` substructure, so the input model is
+    # not mutated.
     small = big_ec_model.copy()
-    small.ec = copy.deepcopy(big_ec_model.ec)
     # The removals below run on glpk when the model is on scipy and the model is
     # converted back at the end (the scipy interface rewrites every constraint
     # expression for a removed variable).
@@ -152,11 +151,17 @@ def get_subset_ec_model(
         remove_genes(small, sorted(genes_to_remove), remove_reactions=True)
 
     # --- 7. Trim ec per-enzyme fields ---
+    # ec rows that use a removed enzyme (an isozyme row of a gecko-light
+    # model that lost a subunit) are dropped with the per-reaction trim below.
+    rows_lost = np.zeros(len(small.ec.rxns), dtype=bool)
     if genes_to_remove:
         old_enzymes = list(small.ec.enzymes)
         keep_enz_mask = np.array(
             [g not in genes_to_remove for g in small.ec.genes], dtype=bool,
         )
+        if small.ec.rxn_enz_mat.shape[1] == keep_enz_mask.size:
+            removed_cols = small.ec.rxn_enz_mat.tocsc()[:, ~keep_enz_mask]
+            rows_lost = np.asarray((removed_cols != 0).sum(axis=1)).ravel() > 0
         small.ec.genes = [
             g for g, k in zip(small.ec.genes, keep_enz_mask) if k
         ]
@@ -234,7 +239,7 @@ def get_subset_ec_model(
             for rid in small.ec.rxns
         ],
         dtype=bool,
-    )
+    ) & ~rows_lost
     if not keep_rxn_mask.all():
         small.ec.rxns = [
             r for r, k in zip(small.ec.rxns, keep_rxn_mask) if k

@@ -40,8 +40,12 @@ jobs:
       - name: Install GLPK build dependencies
         if: matrix.python-version == '3.15'
         run: sudo apt-get update && sudo apt-get install -y libglpk-dev swig
+      # raven-toolbox develop holds the version that geckopy is developed against. The job
+      # below installs the released one.
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          pip install "raven-toolbox @ git+https://github.com/CompMetEng/raven-toolbox@develop"
+          pip install -e ".[dev]"
 
       - name: Run pytest
         run: pytest -q

@@ -3,6 +3,7 @@ import warnings
 
 import cobra
 import pytest
+from raven_toolbox.utils import solver as raven_solver
 
 from geckopy.utilities.solver_check import prefer_gurobi, solver_name, warn_on_glpk
 
@@ -53,3 +54,14 @@ def test_prefer_gurobi_sets_default(monkeypatch):
         assert solver_name(cobra.Model("m")) == "glpk"
     finally:
         config.solver = original
+
+
+def test_gurobi_with_a_small_licence_gives_highs(monkeypatch):
+    """The licence that pip installs with gurobipy cannot solve a genome-scale model."""
+    if not hasattr(raven_solver, "set_default_solver"):
+        pytest.skip("this raven-toolbox has no HiGHS interface")
+    monkeypatch.delenv("GECKOPY_SOLVER", raising=False)
+    monkeypatch.delenv("RAVEN_PYTHON_SOLVER", raising=False)
+    monkeypatch.setattr(raven_solver, "_gurobi_works", lambda: False)
+    prefer_gurobi()
+    assert solver_name(cobra.Model("m")) == "highs"

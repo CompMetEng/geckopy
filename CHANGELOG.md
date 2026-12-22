@@ -6,6 +6,11 @@
 
 * Import `FSEOFResult` and `fseof` in `ec_fseof` from `raven_toolbox.analysis` (was: `raven_toolbox.analysis.fseof`) (#103)
 
+### Fixes
+
+* Take the default solver of raven-toolbox when geckopy is imported: Gurobi with a licence for genome-scale models, otherwise HiGHS (was: Gurobi whenever `gurobipy` is installed, also with its size-limited licence). `GECKOPY_SOLVER` still selects another solver.
+* Run the tests on the solver that `GECKOPY_SOLVER` names (was: always Gurobi when it is installed), and with raven-toolbox `develop` as GitHub Actions.
+
 ## 4.0.0b3 (2026-11-23)
 
 Third beta of geckopy 4, relative to 4.0.0b2; it requires raven-toolbox 3.0.0b3. To update a `model_adapter.toml`, see the breaking changes below.

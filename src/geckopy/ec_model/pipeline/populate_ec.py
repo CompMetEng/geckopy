@@ -10,8 +10,8 @@ Covers stages 6, 7, and 8 of GECKO MATLAB `makeEcModel.m`:
   returned as a warning list; their parent reactions are also flagged
   with a note in rxn.notes.
 - Stage 8 populates the reaction-to-enzyme coupling matrix
-  (ec.rxn_enz_mat) with 1.0 for each (reaction, enzyme) pair implied
-  by the reaction's GPR.
+  (ec.rxn_enz_mat) with the number of copies of each enzyme implied by
+  the reaction's GPR.
 
 These three stages are only meaningful for the full (non-light) ecModel
 format. Gecko-light is handled by a separate future module.
@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy import sparse
+
+from .. import shared_enzymes
 
 if TYPE_CHECKING:
     from ...databases import UniprotDB
@@ -103,8 +105,16 @@ def populate_enzyme_data(
        column.
 
     Matched genes are added to ec.genes / ec.enzymes / ec.mw /
-    ec.sequence (same length as ec.genes), and ec.concs is allocated as
+    ec.sequence (same length as ec.enzymes), and ec.concs is allocated as
     NaN of matching length. Unmatched genes are returned as a list.
+
+    Each UniProt accession is one enzyme. When several model genes have the
+    same accession, ``ec.genes`` holds their ids sorted and joined with
+    ``;`` (``G1;G2``) for that enzyme, and the enzyme takes the place of its
+    first gene in the order of the genes. The molecular weight and the
+    sequence are those of the entry from UniProt before an entry from KEGG,
+    then those of the first gene. A model gene id that contains ``;`` and
+    has an enzyme raises ``ValueError``.
 
     When ``kegg_db`` is supplied, each gene UniProt could not match is
     looked up in the KEGG database via
@@ -170,6 +180,7 @@ def populate_enzyme_data(
     matched_enzymes: list[str] = []
     matched_mw: list[float] = []
     matched_seq: list[str] = []
+    matched_from_kegg: list[bool] = []
     unmatched: list[str] = []
     kegg_filled: list[str] = []
     kegg_used_bare_id: list[tuple[str, str]] = []
@@ -188,6 +199,7 @@ def populate_enzyme_data(
             matched_enzymes.append(uniprot_db.ids[row_idx])
             matched_mw.append(uniprot_db.mw[row_idx])
             matched_seq.append(uniprot_db.sequences[row_idx])
+            matched_from_kegg.append(False)
             continue
         kegg_idx: int | None = None
         if kegg_lookup:
@@ -207,6 +219,7 @@ def populate_enzyme_data(
         matched_enzymes.append(enzyme_id)
         matched_mw.append(float(kegg_db.mw[kegg_idx]))
         matched_seq.append(kegg_db.sequences[kegg_idx])
+        matched_from_kegg.append(True)
         kegg_filled.append(gene)
 
     if not matched_genes:
@@ -217,25 +230,34 @@ def populate_enzyme_data(
             "if needed, provide a data/uniprotConversion.tsv file."
         )
 
-    model.ec.genes = matched_genes
-    model.ec.enzymes = matched_enzymes
-    model.ec.mw = np.array(matched_mw, dtype=float)
-    model.ec.sequence = matched_seq
-    model.ec.concs = np.full(len(matched_genes), np.nan, dtype=float)
-
-    # Per-enzyme rows are keyed by gene, so two genes that map to the same
-    # UniProt accession produce duplicate ec.enzymes entries. apply_kcat now
-    # sums their coupling, but the duplication is worth surfacing because the
-    # per-enzyme mw/concs of the second row are otherwise easy to overlook.
-    seen: set[str] = set()
-    duplicates = sorted({e for e in matched_enzymes if e in seen or seen.add(e)})
-    if duplicates:
-        logger.warning(
-            "populate_enzyme_data: %d UniProt accession(s) are shared by "
-            "multiple genes (e.g. %s); their enzyme rows are duplicated in "
-            "model.ec.enzymes.",
-            len(duplicates), ", ".join(duplicates[:5]),
+    with_separator = [
+        g for g in matched_genes if shared_enzymes.GENE_SEPARATOR in g
+    ]
+    if with_separator:
+        raise ValueError(
+            "populate_enzyme_data: a model gene id with an enzyme cannot "
+            f"contain {shared_enzymes.GENE_SEPARATOR!r}, which separates the "
+            "genes of one enzyme in ec.genes: "
+            + ", ".join(with_separator[:5])
         )
+
+    # One enzyme per accession, in the order of its first gene. The molecular
+    # weight and the sequence come from the entry from UniProt before an entry
+    # from KEGG, then from the first gene.
+    members: dict[str, list[int]] = {}
+    for k, accession in enumerate(matched_enzymes):
+        members.setdefault(accession, []).append(k)
+    model.ec.enzymes = list(members)
+    model.ec.genes = [
+        shared_enzymes.join_genes(matched_genes[k] for k in ks)
+        for ks in members.values()
+    ]
+    source = [
+        min(ks, key=lambda k: (matched_from_kegg[k], k)) for ks in members.values()
+    ]
+    model.ec.mw = np.array([matched_mw[k] for k in source], dtype=float)
+    model.ec.sequence = [matched_seq[k] for k in source]
+    model.ec.concs = np.full(len(members), np.nan, dtype=float)
 
     if kegg_filled:
         logger.info(
@@ -284,14 +306,15 @@ def populate_enzyme_data(
 def build_rxn_enzyme_coupling(model: "EcModel") -> None:
     """Stage 8: populate ec.rxn_enz_mat.
 
-    For each reaction ID in ec.rxns and each gene in ec.genes, writes
-    1.0 at (i, j) if the reaction's GPR contains that gene. After
-    stage 5, every reaction has at most one AND-clause, so this is
-    simply "which enzymes are subunits of the complex catalyzing this
-    reaction."
+    For each reaction ID in ec.rxns, writes at (i, j) the number of
+    genes of the reaction's GPR that belong to enzyme j (the genes in
+    ``ec.genes[j]``). After stage 5, every reaction has at most one
+    AND-clause, so this is the number of copies of each enzyme in the
+    complex catalyzing the reaction: 1 for one gene, 2 for ``G1 and G2``
+    when both genes have the same accession.
 
     Downstream functions (e.g. applyComplexData) may later overwrite
-    these 1.0 entries with actual subunit stoichiometries.
+    these counts with actual subunit stoichiometries.
 
     Parameters
     ----------
@@ -306,7 +329,7 @@ def build_rxn_enzyme_coupling(model: "EcModel") -> None:
         model.ec.rxn_enz_mat = sparse.csr_matrix((n_rxns, n_enz), dtype=float)
         return
 
-    enzyme_index: dict[str, int] = {g: i for i, g in enumerate(model.ec.genes)}
+    enzyme_index = shared_enzymes.gene_columns(model.ec)
 
     mat = sparse.lil_matrix((n_rxns, n_enz), dtype=float)
     for i, rxn_id in enumerate(model.ec.rxns):
@@ -314,7 +337,7 @@ def build_rxn_enzyme_coupling(model: "EcModel") -> None:
         for gene in rxn.genes:
             j = enzyme_index.get(gene.id)
             if j is not None:
-                mat[i, j] = 1.0
+                mat[i, j] += 1.0
 
     model.ec.rxn_enz_mat = mat.tocsr()
 
@@ -339,8 +362,9 @@ def allocate_ec_and_coupling_light(model: "EcModel") -> list[str]:
     - Each cobra reaction with N isozymes (i.e. ``len(gpr_to_dnf(rxn.gpr))
       == N``) produces N rows in ec.rxns. Row k has the id
       ``"{k:03d}_{rxn.id}"`` (1-indexed, three-digit zero-padded counter).
-    - Row k's slice of ``ec.rxn_enz_mat`` is 1.0 for each gene in that
-      isozyme's AND-clause; other genes are 0.
+    - Row k's slice of ``ec.rxn_enz_mat`` is the number of genes of that
+      isozyme's AND-clause that belong to each enzyme (1 for a single
+      gene, 2 for ``G1 and G2`` of one accession); other enzymes are 0.
 
     ``ec.kcat`` is initialized to 0 ("no kcat assigned"), and
     ``ec.source`` / ``ec.notes`` / ``ec.eccodes`` to empty strings — same
@@ -366,13 +390,11 @@ def allocate_ec_and_coupling_light(model: "EcModel") -> list[str]:
     """
     from raven_toolbox.manipulation.expand import gpr_to_dnf
 
-    enzyme_index: dict[str, int] = {
-        g: i for i, g in enumerate(model.ec.genes)
-    }
+    enzyme_index = shared_enzymes.gene_columns(model.ec)
     n_enz = model.ec.n_enzymes
 
     rxn_ids: list[str] = []
-    # Buffer (row, gene_index) pairs and build the sparse matrix in one pass
+    # Buffer (row, enzyme_index) pairs and build the sparse matrix in one pass
     # at the end; faster than incrementally mutating an lil_matrix per row.
     row_for_gene: list[list[int]] = []
 
@@ -386,7 +408,7 @@ def allocate_ec_and_coupling_light(model: "EcModel") -> list[str]:
             rxn_ids.append(f"{k:0{_LIGHT_PREFIX_WIDTH}d}_{rxn.id}")
             row_for_gene.append([
                 enzyme_index[g]
-                for g in clause
+                for g in dict.fromkeys(clause)  # a gene named twice is one subunit
                 if g in enzyme_index
             ])
 
@@ -408,7 +430,7 @@ def allocate_ec_and_coupling_light(model: "EcModel") -> list[str]:
     mat = sparse.lil_matrix((n_rxns, n_enz), dtype=float)
     for i, gene_indices in enumerate(row_for_gene):
         for j in gene_indices:
-            mat[i, j] = 1.0
+            mat[i, j] += 1.0
     model.ec.rxn_enz_mat = mat.tocsr()
     return rxn_ids
 

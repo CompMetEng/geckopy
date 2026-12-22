@@ -29,9 +29,19 @@ geckopy keeps three application-level concerns:
    value in double quotes that holds unescaped double quotes, such as
    ``""text""``, which RAVEN 2 wrote for a value that has quotes of its own.
    The value loaded is the one MATLAB loads: the outer pair of quotes is
-   removed and the quotes inside stay.
+   removed and the quotes inside stay. A reaction that lists one accession
+   in several entries of its ``enzymes`` (RAVEN wrote this for an older model
+   in which several genes shared an accession; ruamel rejects the repeated
+   key) is read with one entry whose value is the sum.
 
-5. **ecModel format**: a file whose protein usage and pool reactions
+5. **One enzyme per accession**: an accession that occurs more than once in
+   ``ec-enzymes`` (several genes with one UniProt accession, in files made
+   before ``ec.enzymes`` held each accession once) is merged by
+   :func:`~geckopy.merge_shared_enzymes`, with a message that says how many.
+   A file read with raven-toolbox's ``read_yaml_model`` directly is not
+   merged: call that function on the model.
+
+6. **ecModel format**: a file whose protein usage and pool reactions
    raven-toolbox turned forward from the GECKO 3 direction gives a
    warning that names :func:`~geckopy.upgrade_project`; an ecModel
    format (``gecko_format`` in the file's ``metaData``, see
@@ -56,6 +66,7 @@ from typing import TYPE_CHECKING, Optional, Union
 from raven_toolbox.io import EcData, read_yaml_model
 
 from ..ec_model.ec_model import EcModel
+from ..ec_model.shared_enzymes import merge_shared_enzymes
 from raven_toolbox.utils.solver import fast_solver_while_building, switch_to_scipy
 from ..upgrade import upgrade_ec_model
 
@@ -145,6 +156,7 @@ def load_ec_model(
         cobra_model, adapter=adapter, gecko_light=ec.gecko_light,
     )
     ec_model.ec = ec
+    merge_shared_enzymes(ec_model)
     if on_fast_solver:
         switch_to_scipy(ec_model)
     # raven-toolbox turns the reactions whose stoichiometry has the GECKO 3
@@ -167,6 +179,12 @@ _EMPTY_OMAP = re.compile(
     r"^( *)((?:- )?[^\n:]*: )!!omap[ \t]*$(?!\n(?:[ \t]*\n)*\1 +\S)",
     re.MULTILINE,
 )
+_ENZYMES_OMAP = re.compile(
+    # A reaction's `enzymes: !!omap` with its entries, which are indented deeper than the key.
+    r"^( *)(?:- )?enzymes: !!omap[ \t]*\n((?:\1 +- [^\n]*(?:\n|\Z))+)",
+    re.MULTILINE,
+)
+_OMAP_ENTRY = re.compile(r'^( *- )(?:"([^"\n]*)"|([^\s":][^":\n]*?)): *([-+0-9.eE]+) *$')
 _QUOTED_VALUE = re.compile(
     r'^( *-(?: +[^\s":][^":\n]*:)? +)"(.*)"[ \t]*$',
     re.MULTILINE,
@@ -191,15 +209,18 @@ def _read_yaml(path: Path):
 
 
 def _repair_yaml_text(text: str) -> str:
-    """Write the two forms that MATLAB reads and YAML does not as YAML.
+    """Write the three forms that MATLAB reads and YAML does not as YAML.
 
-    ``key: !!omap`` without entries becomes ``key: !!omap []``. A value in
+    ``key: !!omap`` without entries becomes ``key: !!omap []``. An
+    ``enzymes: !!omap`` that has the same key in several entries gets one
+    entry with the sum of the values. A value in
     double quotes that holds a double quote which is not escaped is read as
     RAVEN's ``readYAMLmodel`` reads it: without its outer pair of quotes and
     with an escaped backslash or quote as the character itself, and written
     back as a YAML string.
     """
     text = _EMPTY_OMAP.sub(r"\1\2!!omap []", text)
+    text = _ENZYMES_OMAP.sub(_add_repeated_enzymes, text)
 
     def requote(match: re.Match) -> str:
         inner = match.group(2)
@@ -209,6 +230,37 @@ def _repair_yaml_text(text: str) -> str:
         return match.group(1) + json.dumps(value, ensure_ascii=False)
 
     return _QUOTED_VALUE.sub(requote, text)
+
+
+def _add_repeated_enzymes(match: re.Match) -> str:
+    """The ``enzymes: !!omap`` block of ``match`` with each repeated key written once,
+    at its first place, with the sum of its values. A block without repeated keys,
+    or with an entry that is not ``key: number``, is returned as it is."""
+    entries = match.group(2).splitlines(keepends=True)
+    keys: list[str] = []
+    totals: dict[str, float] = {}
+    prefix: dict[str, str] = {}
+    for line in entries:
+        m = _OMAP_ENTRY.match(line.rstrip("\r\n"))
+        if m is None:
+            return match.group(0)
+        try:
+            value = float(m.group(4))
+        except ValueError:
+            return match.group(0)
+        key = m.group(2) if m.group(2) is not None else m.group(3)
+        if key not in totals:
+            keys.append(key)
+            totals[key] = 0.0
+            prefix[key] = m.group(1) + (f'"{key}"' if m.group(2) is not None else key)
+        totals[key] += value
+    if len(keys) == len(entries):
+        return match.group(0)
+    ending = "\r\n" if entries[0].endswith("\r\n") else "\n"
+    block = "".join(f"{prefix[k]}: {totals[k]!r}{ending}" for k in keys)
+    if not entries[-1].endswith("\n"):
+        block = block[: -len(ending)]
+    return match.group(0)[: match.start(2) - match.start(0)] + block
 
 
 def _has_unescaped_quote(inner: str) -> bool:

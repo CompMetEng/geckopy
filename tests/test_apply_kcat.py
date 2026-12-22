@@ -77,10 +77,11 @@ def test_writes_expected_coefficients_multi_subunit_reaction():
     assert coef_p2 == pytest.approx(-(20000.0 / (100.0 * 3600.0)))
 
 
-def test_duplicate_accession_coeffs_sum():
-    """When two enzyme rows share one prot_<accession> metabolite (two genes
-    mapping to the same UniProt entry), their coupling on a reaction must sum
-    rather than the second silently overwriting the first."""
+def test_merged_accession_coefficient_is_copies_times_mw():
+    """Two genes with one UniProt entry are one enzyme with two copies in a complex
+    of both: the coefficient is copies * MW / (kcat * 3600)."""
+    from geckopy import merge_shared_enzymes
+
     ec_model = _ectestgem_ec_model()
     r_idx = ec_model.ec.rxns.index("R2_EXP_1")  # couples P1 and P2
     ec_model.ec.kcat[r_idx] = 100.0
@@ -88,16 +89,34 @@ def test_duplicate_accession_coeffs_sum():
     i_p1 = ec_model.ec.enzymes.index("P1")
     i_p2 = ec_model.ec.enzymes.index("P2")
     mw_p1 = float(ec_model.ec.mw[i_p1])
-    mw_p2 = float(ec_model.ec.mw[i_p2])
-    # Relabel P2's enzyme row to the P1 accession: now both rows point at
-    # prot_P1, exactly the duplicate-accession situation.
+    # Relabel P2's enzyme to the P1 accession and merge the two entries: the
+    # enzyme P1 has the MW of its first entry and 2 copies in R2_EXP_1.
     ec_model.ec.enzymes[i_p2] = "P1"
+    with pytest.warns(UserWarning, match="different molecular weights"):
+        merge_shared_enzymes(ec_model)
+    assert ec_model.ec.enzymes.count("P1") == 1
+    j = ec_model.ec.enzymes.index("P1")
+    assert ec_model.ec.rxn_enz_mat[r_idx, j] == 2.0
 
     apply_kcat_constraints(ec_model)
 
     r = ec_model.reactions.get_by_id("R2_EXP_1")
     coef_p1 = _get_s_coef(r, "prot_P1")
-    assert coef_p1 == pytest.approx(-((mw_p1 + mw_p2) / (100.0 * 3600.0)))
+    assert coef_p1 == pytest.approx(-(2.0 * mw_p1 / (100.0 * 3600.0)))
+
+
+def test_repeated_accession_coefficients_are_added():
+    """A model that was not merged has two entries for one prot_<accession> metabolite; the
+    coefficient is the sum of both."""
+    ec_model = _ectestgem_ec_model()
+    ec_model.ec.kcat[ec_model.ec.rxns.index("R2_EXP_1")] = 100.0  # couples P1 and P2
+    i_p1 = ec_model.ec.enzymes.index("P1")
+    i_p2 = ec_model.ec.enzymes.index("P2")
+    total = float(ec_model.ec.mw[i_p1]) + float(ec_model.ec.mw[i_p2])
+    ec_model.ec.enzymes[i_p2] = "P1"
+    apply_kcat_constraints(ec_model)
+    coef = _get_s_coef(ec_model.reactions.get_by_id("R2_EXP_1"), "prot_P1")
+    assert coef == pytest.approx(-total / (100.0 * 3600.0))
 
 
 def test_unset_kcat_produces_zero_coefficient():

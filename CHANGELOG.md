@@ -4,6 +4,10 @@
 
 ### Breaking changes
 
+* Hold each UniProt accession once in `ec.enzymes` (and in `ec.mw`, `ec.sequence`, `ec.concs`, the columns of `ec.rxn_enz_mat`, `prot_<accession>` and `usage_prot_<accession>`). For an accession that several model genes share, `ec.genes` holds the ids of all its genes sorted and joined with `;` (`G1;G2`), `Enzyme.gene` returns that entry as stored, the new `Enzyme.genes` returns the list, and `ec.rxn_enz_mat` holds the number of copies (`G1 and G2` of one accession gives 2); the rule of `usage_prot_<accession>` is `G1 or G2`. A model gene id that contains `;` and has an enzyme raises a `ValueError` in `make_ec_model` (was: one entry in `ec.enzymes`, `ec.genes`, `ec.mw`, `ec.sequence` and `ec.concs` per gene, so an accession occurred several times, and the usage reaction had the rule of the first gene). A model without shared accessions is built exactly as before. The molecular weight and sequence of a shared accession come from the entry from UniProt before an entry from KEGG, then from the first gene.
+* Merge the repeated accessions of a model in `load_ec_model`, `upgrade_ec_model` and `save_ec_model` with the new `merge_shared_enzymes` (genes joined, columns of `ec.rxn_enz_mat` added, copies restored from `S` and the rules, usage rule `G1 or G2`; `S` and the bounds are not changed; one message says how many accessions were merged), so a file written earlier with one entry per gene loads with one enzyme per accession. Call it for a model read with `read_yaml_model` of raven-toolbox. `validate_ec` raises a `ValueError` for a repeated accession (was: no check). A file in which one reaction lists an accession twice loads, with the values added (was: an `AssertionError` of ruamel).
+* Let a new gene with an accession that is in `ec.enzymes` join that enzyme in `add_new_rxns_to_ec`, and give two new genes with one new accession one enzyme (was: the gene was skipped with a warning, and its reaction had no coupling).
+* Block the reactions whose rule is false without the gene in the essentiality test of `ec_fseof`, usage reactions included, also for a light ecModel (was: only the usage reaction of the enzyme of the gene, so the second gene of a shared accession blocked nothing, and a light ecModel, which has none, gave no essential gene). The result of a gene with its own accession in a full ecModel is the same, except for its reactions without a kcat, which are blocked now.
 * Raise a `ValueError` in `add_new_rxns_to_ec` before the model is changed when a gene of a rule is in the model but has no enzyme in `ec.genes` (was: the reaction was added without a coupling to that gene, and without a message).
 * Import `FSEOFResult` and `fseof` in `ec_fseof` from `raven_toolbox.analysis` (was: `raven_toolbox.analysis.fseof`) (#103)
 * Refuse an OKP method without parameters in `kcatCombineParams.tsv` (CatRange) in `ModelAdapter.from_folder` when a stage combines it, with a message that lists the methods that can be combined (was: an error when the kcats were assigned).
@@ -16,6 +20,11 @@
 
 ### Fixes
 
+* Keep the usage reaction of a shared enzyme and its rule `G2` in `get_subset_ec_model` while one of its genes remains, and remove the enzyme when all its genes go (was: the usage rule held the first gene only, so the usage reaction went with that gene and `prot_<accession>` stayed without one).
+* List an enzyme with several genes once in `enzyme_usage` (was: once for each gene).
+* Remove the row of a light isozyme in `get_subset_ec_model` when its isozyme needs a removed gene, also for a gene without an enzyme (was: only the rows of a removed enzyme).
+* Count a gene that occurs twice in one isozyme of a light model once in `ec.rxn_enz_mat`, as in a full model (was: twice, for example in `G1 and (G1 or G2)`).
+* Let `apply_complex_data` set the stoichiometry of Complex Portal on the one column of an accession, also when it is lower than the number of copies (was: the stoichiometry went to one of the columns of the accession and the other kept its 1).
 * Turn a reaction with `ub <= 0` and `lb < 0` round before the split in `make_ec_model` and `invert_backwards_only_reactions`, as one forward reaction with bounds `(-ub, -lb)` (was: only `ub == 0`; both bounds negative left the reaction as it was).
 * Make `add_new_rxns_to_ec` turn a new reaction with `lower_bound < 0` and `upper_bound <= 0` round, as one forward reaction with negated stoichiometry and bounds `(-upper_bound, -lower_bound)` (was: an error from cobra for both bounds negative, and a dead forward reaction next to `_REV` for `upper_bound == 0`).
 * Couple every gene of a nested AND rule such as `(G1 and G2) and G3` in `add_new_rxns_to_ec` (was: only the genes without a bracket).
@@ -57,7 +66,6 @@
 * Keep the measured value of a UniProt ID that is also in a row without a value in `fill_enz_concs`, and log a warning for different measured values (was: the last row, also when it had no value).
 * Give the flux of `map_rxns_to_conv` and the range of `ec_fva` for a reaction that only runs backwards in the conventional model (lb < 0, ub <= 0) in the direction of that model (was: the sign of the ecModel, where `make_ec_model` stores the reaction turned round).
 * Tie the isozyme rows of a light ecModel (`001_R2`, `002_R2`) in `isozyme_tie_map` (was: never tied).
-* Leave the essentiality of the genes of `ec_fseof` empty for a light ecModel, with a warning (was: no message).
 * Solve only the reactions of `model` in `ec_fva` (was: also `usage_prot_*` and `prot_pool_exchange`, which are not returned).
 * Restore `ec.kcat`, `ec.source`, the enzyme constraints and the objective when `sensitivity_tuning` raises, and `ec.kcat` and the enzyme constraints when `screen_kcat_leverage` or `cmaes_kcat_tuning` raises (was: the candidate values stayed in the model).
 * Increase only the isozyme row of a light ecModel that sets the enzyme cost of the reaction in `sensitivity_tuning`, and report that row (was: all rows of the reaction were multiplied and the first was reported).

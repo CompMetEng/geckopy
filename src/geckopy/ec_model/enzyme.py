@@ -39,6 +39,7 @@ import cobra
 from raven_toolbox.utils.solver import constraint_shadow_prices
 from .constants import PROT_PREFIX, USAGE_PREFIX
 from .pipeline.populate_ec import split_light_rxn_id
+from .shared_enzymes import split_genes
 
 if TYPE_CHECKING:
     from .ec_model import EcModel
@@ -95,7 +96,7 @@ class Enzyme:
         that depend on those (``flux``, ``cap_usage``, ``upper_bound``,
         ``shadow_price``, ``prot_metabolite``, ``usage_reaction``)
         are unavailable on light models. Read-only metadata
-        (``mw``, ``gene``, ``sequence``, ``concentration``, ``kcats``)
+        (``mw``, ``gene``, ``genes``, ``sequence``, ``concentration``, ``kcats``)
         works in both layouts because it reads from ``model.ec.*``
         arrays that exist in both.
         """
@@ -110,7 +111,15 @@ class Enzyme:
     # ---- per-enzyme scalar data (live indexing into model.ec) ----
     @property
     def gene(self) -> str:
+        """The ``ec.genes`` entry of the enzyme as stored: the gene id, or the
+        ids of all its model genes sorted and joined with ``;`` (``G1;G2``)
+        when several genes have the accession."""
         return self._model.ec.genes[self.index]
+
+    @property
+    def genes(self) -> list[str]:
+        """The model genes of the enzyme, as a list (``["G1", "G2"]``)."""
+        return split_genes(self.gene)
 
     @property
     def sequence(self) -> str:

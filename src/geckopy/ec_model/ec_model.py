@@ -147,8 +147,20 @@ class EcModel(cobra.Model):
         raises ``ValueError`` (listing a few example ids) if any are
         missing. The ids of a gecko-light model carry the prefix of the
         isozyme row (``001_``), which is removed before the comparison.
+        Raises ``ValueError`` too when an accession occurs more than once
+        in ``ec.enzymes`` (one enzyme per accession;
+        :func:`~geckopy.ec_model.shared_enzymes.merge_shared_enzymes`
+        merges them).
         """
         self.ec.validate()
+        from .shared_enzymes import repeated_enzymes
+        repeated = repeated_enzymes(self.ec)
+        if repeated:
+            raise ValueError(
+                f"{len(repeated)} accession(s) occur more than once in "
+                f"ec.enzymes (examples: {repeated[:5]}); call "
+                "merge_shared_enzymes to merge them."
+            )
         ec_rxns = list(self.ec.rxns)
         if self.ec.gecko_light:
             from .pipeline.populate_ec import split_light_rxn_id

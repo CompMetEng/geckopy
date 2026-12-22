@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, Literal, Optional
 
+from ..ec_model.shared_enzymes import split_genes
 from .find_ec_in_db import find_ec_in_db
 
 if TYPE_CHECKING:
@@ -49,7 +50,9 @@ def fill_eccodes_from_database(
     For each entry of ``model.ec.rxns`` selected by ``ec_rxns``:
 
     * Gather the gene IDs catalysing the reaction from
-      ``model.ec.rxn_enz_mat`` row ``i``.
+      ``model.ec.rxn_enz_mat`` row ``i``: all the model genes of each
+      enzyme of the row (``ec.genes`` holds ``G1;G2`` for an enzyme that
+      several genes share).
     * Pass them to ``find_ec_in_db`` along with a pre-built
       gene -> protein-indices map.
     * Store the resulting ``;``-joined EC string in
@@ -135,13 +138,16 @@ def fill_eccodes_from_database(
     if not positions:
         return
 
+    model_genes = list(dict.fromkeys(
+        g for entry in model.ec.genes for g in split_genes(entry)
+    ))
     gene_to_protein_indices = _build_gene_to_protein_indices(
-        model.ec.genes, uniprot_db, adapter,
+        model_genes, uniprot_db, adapter,
     )
     kegg_gene_to_indices: dict[str, list[int]] = {}
     if kegg_db is not None:
         kegg_gene_to_indices = _build_kegg_gene_to_indices(
-            model.ec.genes, kegg_db, adapter,
+            model_genes, kegg_db, adapter,
         )
 
     db_eccodes = uniprot_db.eccodes
@@ -156,7 +162,7 @@ def fill_eccodes_from_database(
         if len(gene_indices) == 0:
             new_eccodes[i] = ""
             continue
-        gene_set = [model.ec.genes[j] for j in gene_indices]
+        gene_set = [g for j in gene_indices for g in split_genes(model.ec.genes[j])]
 
         rxn_conflicts: list[tuple[str, list[int]]] = []
         ec_from_uniprot = find_ec_in_db(

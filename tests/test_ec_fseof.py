@@ -485,7 +485,11 @@ def test_gene_actions_are_reconciled_as_in_ecfseof(tmp_path):
 
     module = importlib.import_module("geckopy.utilities.ec_fseof")
     model = _build_fseof_model(_adapter(tmp_path))
-    model.reactions.get_by_id("TR_A").gene_reaction_rule = "g_X"
+    # g_X has a reaction of its own that growth does not need.
+    spare = cobra.Reaction("R_SPARE")
+    spare.add_metabolites({model.metabolites.get_by_id("A_c"): -1.0})
+    spare.gene_reaction_rule = "g_X"
+    model.add_reactions([spare])
     targets = pd.DataFrame({
         "reaction": ["R_PROD", "R_BIO", "TR_A", "R_BIO", "TR_A", "R_PROD"],
         "genes": [["g_PROD"], ["g_BIO"], ["g_BIO"], ["g_X"], ["g_X"], ["g_PROD"]],
@@ -507,13 +511,24 @@ def test_ec_fseof_result_is_exported_and_returned(tmp_path):
     assert "EcFSEOFResult" in geckopy.__all__
 
 
-def test_essentiality_of_a_light_model_is_not_determined(tmp_path, caplog):
-    """A gecko-light model has no usage reactions to block: ec_fseof warns and leaves the
-    essentiality of every gene empty (g_BIO and g_PROD are essential in the full model)."""
+@pytest.mark.parametrize("light", [False, True])
+def test_gene_of_the_production_target_is_essential(tmp_path, light):
+    """The target reaction R_PROD has a required flux in the test, so a knock-out of its gene
+    leaves no solution."""
+    model = _build_fseof_model(_adapter(tmp_path))
+    model.ec.gecko_light = light
+    genes = ec_fseof(model, "R_PROD", n_steps=8).gene_targets.set_index("gene")
+    assert genes.loc["g_PROD", "essentiality"] == "essential"
+
+
+def test_essentiality_of_a_light_model_is_determined(tmp_path, caplog):
+    """A gecko-light model has no usage reactions, but the knock-out of a gene blocks the
+    reactions whose rule is false without it: g_BIO and g_PROD are essential, as in the full model."""
     model = _build_fseof_model(_adapter(tmp_path))
     model.ec.gecko_light = True
     with caplog.at_level(logging.WARNING):
         result = ec_fseof(model, "EX_PROD", n_steps=8)
-    assert "essentiality of the genes is not determined" in caplog.text
-    assert not result.gene_targets.empty
-    assert list(result.gene_targets["essentiality"]) == [""] * len(result.gene_targets)
+    assert "not determined" not in caplog.text
+    genes = result.gene_targets.set_index("gene")
+    assert genes.loc["g_BIO", "essentiality"] == "essential"
+    assert genes.loc["g_PROD", "essentiality"] == "essential"

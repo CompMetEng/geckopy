@@ -140,10 +140,10 @@ def test_simple_add(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# Already-present enzymes are skipped with warning
+# A new gene with the accession of an enzyme of the model joins that enzyme
 # --------------------------------------------------------------------------- #
 
-def test_existing_enzyme_skipped(tmp_path, caplog):
+def test_existing_enzyme_keeps_its_mw_and_warns_when_the_mw_differs(tmp_path, caplog):
     import logging
     adapter = _adapter(tmp_path)
     model = _build_base_model(adapter)
@@ -151,7 +151,7 @@ def test_existing_enzyme_skipped(tmp_path, caplog):
     B_c = cobra.Metabolite("B_c", compartment="c")
     model.add_metabolites([B_c])
 
-    # X is already in the base model.
+    # X is already in the base model, with the gene g_X and the mw 100.
     enz_dup = NewEnzyme(enzyme="X", gene="g_X", mw=999.0)
     enz_new = NewEnzyme(enzyme="Y", gene="g_Y", mw=50.0)
     rxn = _make_rxn(
@@ -161,9 +161,10 @@ def test_existing_enzyme_skipped(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         result = add_new_rxns_to_ec(model, [rxn], [enz_dup, enz_new])
 
-    assert "already in" in caplog.text
+    assert "differs from the 100" in caplog.text
     assert result.enz_added == ["Y"]
-    # X mw unchanged.
+    # X mw unchanged, no second entry for X.
+    assert model.ec.enzymes == ["X", "Y"]
     assert model.ec.mw[model.ec.enzymes.index("X")] == 100.0
 
 

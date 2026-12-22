@@ -91,8 +91,7 @@ class EcFSEOFResult(FSEOFResult):
     def gene_targets(self) -> pd.DataFrame:
         """One row per gene of the targets, as ``ecFSEOF.m``'s ``geneTargets``: ``gene``,
         ``name``, ``slope`` (the mean absolute slope of its target reactions), ``action``,
-        ``essentiality`` (``"essential"`` or empty; always empty for a gecko-light model, which has no
-        usage reactions to block) and ``reactions``, by slope."""
+        ``essentiality`` (``"essential"`` or empty) and ``reactions``, by slope."""
         return self.gene_table
 
 
@@ -169,12 +168,14 @@ def ec_fseof(
         whose target reactions have one action keeps it; with several
         actions it is ``OE`` when one of them is ``OE``, otherwise ``KO``
         when the gene is not essential and ``KD`` when it is. A gene is
-        essential when growth is infeasible or below 1e-8 with the
-        usage reactions of its enzymes fixed at 0, the production target
-        fixed at the last enforced level and the biomass reaction
-        maximised from a lower bound of 0. A gecko-light model has no usage
-        reactions: ``ec_fseof`` logs a warning, the essentiality of every gene is
-        left empty and a gene with several actions and no ``OE`` is ``KO``.
+        essential when growth is infeasible or below 1e-8 with the gene knocked
+        out, the production target fixed at the last enforced level and the
+        biomass reaction maximised from a lower bound of 0. The knock-out
+        blocks every reaction whose rule is false without the gene, usage
+        reactions included: the usage reaction of an enzyme that other genes
+        share (``G1 or G2``) stays open while one of them remains. A
+        gecko-light model, which has no usage reactions, gets the same
+        knock-out of its reactions.
 
     Raises
     ------
@@ -231,13 +232,6 @@ def _gene_targets(
     target_genes = {g for genes in targets["genes"] for g in genes}
     if not target_genes:
         return pd.DataFrame(columns=columns)
-    ec_genes = [g.lower() for g in model.ec.genes]
-    light = bool(model.ec.gecko_light)
-    if light:
-        logger.warning(
-            "ec_fseof: the model is a light model, which has no enzyme usage reactions; the "
-            "essentiality of the genes is not determined and left empty."
-        )
     rows = []
     with model:
         target = model.reactions.get_by_id(prod_target_rxn_id)
@@ -248,18 +242,16 @@ def _gene_targets(
             if gene.id not in target_genes:
                 continue
             own = targets[[gene.id in genes for genes in targets["genes"]]]
-            usage = [
-                f"{_USAGE_PROT_PREFIX}{enzyme}"
-                for enzyme, ec_gene in zip(model.ec.enzymes, ec_genes) if ec_gene == gene.id.lower()
-            ]
-            essential = False
-            if not light:
-                with model:
-                    for rid in usage:
-                        if rid in model.reactions:
-                            model.reactions.get_by_id(rid).bounds = (0.0, 0.0)
-                    growth = model.slim_optimize(error_value=float("nan"))
-                essential = not np.isfinite(growth) or growth < _ESSENTIAL_GROWTH
+            # The knock-out blocks the reactions whose rule is false without the gene
+            # (usage reactions included), not only the usage reaction of its enzyme.
+            # It sets both bounds of a blocked reaction to 0; a reaction with a required
+            # flux, such as the production target, cannot be blocked.
+            required = [rxn for rxn in gene.reactions if rxn.lower_bound > 0]
+            with model:
+                gene.knock_out()
+                blocks_required = any(rxn.upper_bound == 0 for rxn in required)
+                growth = model.slim_optimize(error_value=float("nan"))
+            essential = blocks_required or not np.isfinite(growth) or growth < _ESSENTIAL_GROWTH
             actions = set(own["target_type"])
             if len(actions) == 1:
                 action = actions.pop()

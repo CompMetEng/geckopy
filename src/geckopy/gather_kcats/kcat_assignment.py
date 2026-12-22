@@ -8,6 +8,7 @@ configuration needs. GECKO (MATLAB) has the same functions as
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ import pandas as pd
 
 from ..ec_model.pipeline.apply_kcat import apply_kcat_constraints
 from ..ec_model.pipeline.fill_kcats import fill_kcats_from_isozymes
-from .get_standard_kcat import assign_standard_kcat
+from .get_standard_kcat import _STANDARD_NAME, _add_standard_topology, assign_standard_kcat
 from .kcat_source_format import format_kcat_source, is_standard_source
 from .kcat_sources import (
     DEFAULT_OKP_METHOD,
@@ -32,8 +33,9 @@ from .kcat_sources import (
     okp_method_of_file,
     read_kcat_source,
 )
-from .kcats_from import _brenda_release, _measurements, kcats_from_brenda, kcats_from_dlkcat, kcats_from_ec_tree, kcats_from_okp
+from .kcats_from import _brenda_release, kcats_from_brenda, kcats_from_dlkcat, kcats_from_ec_tree, kcats_from_okp
 from .merge_kcats import _strip_okp_prefix, merge_kcats, normalize_source
+from .remove_standard_kcat import remove_standard_kcat
 from .select_kcat_value import apply_kcat_list
 
 if TYPE_CHECKING:
@@ -96,10 +98,14 @@ def kcat_assignment_config(adapter: "ModelAdapter") -> KcatAssignmentConfig:
 
     Without a preset or stages the preset is ``brenda_ec_tree``. A
     ``[kcat_sources.<name>]`` table overrides only the keys it sets of the
-    preset's settings for that source.
+    preset's settings for that source. A select stage that lists ``brenda``,
+    ``sabio_rk`` or an unknown ``database_`` tier raises a ``ValueError``: the
+    BRENDA rows are read through ``database_exact``, ``database_top`` and
+    ``database_bottom``.
     """
     a = adapter.params.kcat_assignment
     if a.stage:
+        _check_stage_tokens(a.stage)
         stages = [Stage(sources=list(s.sources), action=s.action, criteria=s.criteria,
                         top_origin_limit=s.top_origin_limit, bottom_origin_limit=s.bottom_origin_limit,
                         wildcard_limit=s.wildcard_limit) for s in a.stage]
@@ -111,6 +117,24 @@ def kcat_assignment_config(adapter: "ModelAdapter") -> KcatAssignmentConfig:
     sources = {**sources, **{k: {**sources.get(k, {}), **v} for k, v in adapter.params.kcat_sources.items()}}
     return KcatAssignmentConfig(preset=preset, isozymes=a.isozymes, standard=a.standard,
                                 stages=stages, sources=sources)
+
+
+def _check_stage_tokens(stages) -> None:
+    """Reject the tokens of a select stage that select no BRENDA row.
+
+    The BRENDA rows are read through ``database_exact``, ``database_top`` and
+    ``database_bottom``; the labels ``brenda`` and ``sabio_rk`` select no row.
+    """
+    tiers = ("database_exact", "database_top", "database_bottom")
+    for st in stages:
+        if st.action != "select":
+            continue
+        for token in st.sources:
+            if token.lower() in _DATABASE_TOKENS or (token.startswith("database_") and token not in tiers):
+                raise ValueError(
+                    f"{token!r} is not a source of a [[kcat_assignment.stage]]. "
+                    f"The BRENDA kcats are read through {', '.join(tiers)}."
+                )
 
 
 def _source_file(token: str) -> str:
@@ -198,6 +222,19 @@ def _adapter_of(model: "EcModel", adapter: Optional["ModelAdapter"]) -> "ModelAd
     return resolve_adapter(model, adapter, purpose="kcat assignment needs the adapter")
 
 
+def _label_as_custom(kcat_list: pd.DataFrame) -> pd.DataFrame:
+    """Every row of ``custom.tsv`` is a custom kcat, whatever its source column
+    says (an empty one included): the row's label moves to its detail."""
+    out = kcat_list.copy()
+    labels = out["source"].fillna("").astype(str).str.strip()
+    detail = out["detail"].fillna("").astype(str)
+    own = labels.ne("") & labels.map(normalize_source).ne("custom")
+    out["detail"] = [(f"{d}; source={x}" if d else f"source={x}") if o else d
+                     for d, x, o in zip(detail, labels, own)]
+    out["source"] = "custom"
+    return out
+
+
 def _decide(model: "EcModel", adapter: "ModelAdapter", uniprot_db: Optional["UniprotDB"]):
     """Assign kcats to ``model`` in place; return the decisions and the report."""
     config = kcat_assignment_config(adapter)
@@ -211,6 +248,10 @@ def _decide(model: "EcModel", adapter: "ModelAdapter", uniprot_db: Optional["Uni
             f"{legacy} is a GECKO 3 custom kcats file and {kcat_dir / 'custom.tsv'} does "
             "not exist. Convert it with convert_custom_kcats (geckopy upgrade does this)."
         )
+    # The standard pseudoenzyme of an earlier call is removed first, so that the source
+    # files are mapped to the reactions of the model only and a second call gives the
+    # model of the first.
+    remove_standard_kcat(model)
     ec = model.ec
     n = len(ec.rxns)
     ec.kcat = np.zeros(n, dtype=float)
@@ -229,6 +270,8 @@ def _decide(model: "EcModel", adapter: "ModelAdapter", uniprot_db: Optional["Uni
             file = kcat_dir / f"{name}.tsv"
             if file.is_file():
                 loaded[name], report["sources"][name] = load_kcat_source(model, file)
+                if name == "custom":
+                    loaded[name] = _label_as_custom(loaded[name])
             else:
                 loaded[name] = None
                 report["missing"].append(name)
@@ -296,6 +339,12 @@ def _decide(model: "EcModel", adapter: "ModelAdapter", uniprot_db: Optional["Uni
         for i in np.flatnonzero(before & (ec.kcat > 0)):
             stage[i] = "isozymes"
     if config.standard:
+        if not np.any(ec.kcat > 0):
+            raise ValueError(
+                f"No kcat source file in {kcat_dir} gave a kcat for this model, so there is no "
+                "standard kcat to assign. update_kcat_sources gathers the source files that "
+                "[kcat_assignment] names."
+            )
         if uniprot_db is None:
             from ..databases import load_uniprot_tsv
             uniprot_db = load_uniprot_tsv(path / "data" / "uniprot.tsv")
@@ -388,7 +437,14 @@ def collect_kcats(
     that does not exist is reported and left out. A stage that lists custom
     raises a ``ValueError`` when there is no ``data/kcats/custom.tsv`` but a
     GECKO 3 ``data/customKcats.tsv``: :func:`~geckopy.upgrade.convert_custom_kcats`
-    converts it.
+    converts it. With ``standard``, a ``ValueError`` that names the folder
+    searched is raised when no source file gave a kcat for any reaction.
+
+    Every row of ``custom.tsv`` is a custom kcat, whatever its ``source``
+    column says, an empty one included: ``ec.source`` reads ``custom`` and the
+    row's own label is kept in its detail as ``source=<label>``. The standard
+    pseudoenzyme of an earlier call is removed before the source files are
+    read, so a second call gives the model of the first.
 
     Parameters
     ----------
@@ -434,7 +490,8 @@ def assign_kcats(
     Decides one kcat per reaction as :func:`collect_kcats` does, writes
     ``model.ec.kcat`` and ``model.ec.source``, and applies the kcat
     constraints. Any kcats the model had are replaced: the source files are
-    the input, and nothing in the model is written back to them.
+    the input, and nothing in the model is written back to them. A call that
+    raises an error leaves the model as it was.
 
     Returns
     -------
@@ -442,9 +499,16 @@ def assign_kcats(
         As returned by :func:`collect_kcats`.
     """
     adapter = _adapter_of(model, adapter)
-    decisions, report = _decide(model, adapter, uniprot_db)
+    # The decisions are made on a copy: a failure leaves the model as it was.
+    work = model.copy()
+    decisions, report = _decide(work, adapter, uniprot_db)
     if write_report:
         _write_decisions(model, adapter, decisions)
+    remove_standard_kcat(model)
+    for f in dataclasses.fields(work.ec):
+        setattr(model.ec, f.name, getattr(work.ec, f.name))
+    if not model.ec.gecko_light and _STANDARD_NAME in model.ec.enzymes:
+        _add_standard_topology(model)
     apply_kcat_constraints(model)
     return decisions, report
 
@@ -520,7 +584,7 @@ def update_kcat_sources(
             if status == "current" and not recorded_inputs and name != "dlkcat":
                 note = "no record of its inputs; delete the file to gather it again"
             if status == "current" and name in ("ec_tree", "homologs"):
-                release = _measurements(adapter).attrs.get("release", "")
+                release = _brenda_release(Path(adapter.get_brenda_db_folder()), "measurements.tsv")
                 if release and meta.get("data") and meta["data"] != release:
                     status, note = "outdated", f"made from {meta['data']}; geckopy has {release}"
             if status == "current" and name == "brenda":

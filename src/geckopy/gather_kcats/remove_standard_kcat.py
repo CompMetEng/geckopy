@@ -6,11 +6,14 @@ src/gather_kcats/removeStandardKcat.m.
 """
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..ec_model.constants import POOL_ID
 from ..ec_model.pipeline.apply_kcat import apply_kcat_constraints
+from ..ec_model.pipeline.populate_ec import split_light_rxn_id
 from .kcat_source_format import is_standard_source
 
 if TYPE_CHECKING:
@@ -59,10 +62,15 @@ def remove_standard_kcat(model: "EcModel") -> None:
         EcModel with a standard pseudoenzyme installed by
         ``assign_standard_kcat``. Mutated in place.
     """
-    _remove_standard_pseudoenzyme(model)
+    dropped = _remove_standard_pseudoenzyme(model)
     affected = _reset_standard_source_rxns(model)
+    if model.ec.gecko_light and dropped:
+        affected = affected + _release_light_pool(model, dropped)
     if affected:
-        apply_kcat_constraints(model, update_rxns=affected)
+        with warnings.catch_warnings():
+            # The rows were reset on purpose: no kcat left to apply is expected.
+            warnings.simplefilter("ignore", UserWarning)
+            apply_kcat_constraints(model, update_rxns=affected)
     _remove_standard_topology(model)
 
 
@@ -70,11 +78,11 @@ def remove_standard_kcat(model: "EcModel") -> None:
 # Helpers
 # --------------------------------------------------------------------------- #
 
-def _remove_standard_pseudoenzyme(model: "EcModel") -> None:
+def _remove_standard_pseudoenzyme(model: "EcModel") -> list[str]:
     """Drop the 'standard' pseudoenzyme entry and any ec.rxns rows
-    linked to it via rxn_enz_mat."""
+    linked to it via rxn_enz_mat. Returns the ids of the dropped rows."""
     if _STANDARD_NAME not in model.ec.enzymes:
-        return
+        return []
 
     std_col = model.ec.enzymes.index(_STANDARD_NAME)
 
@@ -87,6 +95,7 @@ def _remove_standard_pseudoenzyme(model: "EcModel") -> None:
     else:
         rows_to_drop_mask = np.zeros(0, dtype=bool)
 
+    dropped = [r for r, d in zip(model.ec.rxns, rows_to_drop_mask) if d]
     if rows_to_drop_mask.any():
         keep = ~rows_to_drop_mask
         model.ec.rxns = [r for r, k in zip(model.ec.rxns, keep) if k]
@@ -111,6 +120,25 @@ def _remove_standard_pseudoenzyme(model: "EcModel") -> None:
     ]
     if model.ec.concs.size == n_enz:
         model.ec.concs = model.ec.concs[keep_cols]
+    return dropped
+
+
+def _release_light_pool(model: "EcModel", dropped: list[str]) -> list[str]:
+    """Clear the ``prot_pool`` coefficient of the reactions whose only row was
+    the standard enzyme and return the reactions that still have a row, for
+    the caller to update."""
+    left = {split_light_rxn_id(r)[1] for r in model.ec.rxns}
+    pool = model.metabolites.get_by_id(POOL_ID) if POOL_ID in model.metabolites else None
+    still = []
+    for ec_id in dropped:
+        cobra_id = split_light_rxn_id(ec_id)[1]
+        if cobra_id in left:
+            still.append(cobra_id)
+        elif cobra_id in model.reactions:
+            rxn = model.reactions.get_by_id(cobra_id)
+            if pool in rxn.metabolites:
+                rxn.add_metabolites({pool: 0.0}, combine=False)
+    return still
 
 
 def _reset_standard_source_rxns(model: "EcModel") -> list[str]:

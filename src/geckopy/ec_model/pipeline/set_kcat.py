@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Sequence, Union
 
+import numpy as np
 
 from .apply_kcat import apply_kcat_constraints
 
@@ -110,7 +111,7 @@ def set_kcat_for_reactions(
     total_matches = sum(len(m) for m in matches_per_input)
 
     # Resolve kcat to one scalar per ec-row index in resolution order.
-    if isinstance(kcat, (int, float)) and not isinstance(kcat, bool):
+    if isinstance(kcat, (int, float, np.integer, np.floating)) and not isinstance(kcat, bool):
         kcat_per_index = [float(kcat)] * total_matches
     else:
         kcat_seq = list(kcat)

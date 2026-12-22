@@ -410,3 +410,12 @@ def test_explicit_criteria_is_used():
     model = _ec_model(["r1"])
     apply_kcat_list(model, _kcat_list(_THREE_CAND), criteria="min")
     assert model.ec.kcat[0] == 1.0
+
+
+def test_nan_kcats_are_discarded():
+    """The kcats of R3 are NaN and 5: NaN is no kcat, so the maximum, the mean and the median are 5."""
+    for criteria in ("max", "min", "mean", "median"):
+        model = _ec_model(["R3"])
+        kcat_list = pd.DataFrame({"rxn_id": ["R3", "R3"], "kcat": [np.nan, 5.0], "source": ["x", "x"]})
+        assert apply_kcat_list(model, kcat_list, criteria=criteria) == ["R3"]
+        assert model.ec.kcat[0] == 5.0

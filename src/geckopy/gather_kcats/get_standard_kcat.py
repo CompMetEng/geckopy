@@ -59,8 +59,9 @@ def assign_standard_kcat(
 
     The function is idempotent: previous "standard" entries
     (rows whose ``model.ec.source`` has the origin ``standard`` and no
-    tuning status) are stripped
-    before re-applying.
+    tuning status) are stripped first, before the medians are computed and
+    the reactions are selected, so a second call gives the model of the
+    first.
 
     Filtering: exchange (a reaction without a substrate or without a
     product), transport (same metabolite name across compartments), pseudo
@@ -109,6 +110,10 @@ def assign_standard_kcat(
         "spontaneous-reactions list from the adapter",
     )
 
+    # The standard rows of an earlier call go first, before the medians are
+    # computed and the reactions are selected.
+    _remove_previous_standard(model)
+
     standard_mw = _compute_standard_mw(uniprot_db)
     standard_kcat = _compute_standard_kcat(model.ec.kcat)
     subsystem_kcats = _compute_subsystem_kcats(model, threshold)
@@ -119,7 +124,6 @@ def assign_standard_kcat(
     ignore = _classify_reactions_to_ignore(model, custom_ignored)
     rxns_missing = [r for r in rxns_missing if r not in ignore]
 
-    _remove_previous_standard(model)
     _add_standard_pseudoenzyme(model, standard_mw)
     rxns_added = _assign_standard_kcat_to_missing(
         model, rxns_missing, subsystem_kcats, standard_kcat,
@@ -280,11 +284,7 @@ def _classify_reactions_to_ignore(
     ignore.update(_detect_transport_reactions(model))
 
     if model.adapter is not None:
-        try:
-            spontaneous = model.adapter.get_spontaneous_reactions(model)
-            ignore.update(spontaneous or [])
-        except Exception:
-            pass
+        ignore.update(model.adapter.get_spontaneous_reactions(model) or [])
 
     return ignore
 
@@ -353,24 +353,7 @@ def _add_standard_pseudoenzyme(
         return
 
     if not model.ec.gecko_light:
-        comp_id = _resolve_enzyme_compartment_id(
-            model, model.adapter.params.enzyme_comp
-        )
-        prot_std = cobra.Metabolite(
-            _STANDARD_MET_ID, name=_STANDARD_MET_ID, compartment=comp_id,
-        )
-        prot_std.notes["note"] = "Standard enzyme-usage pseudometabolite"
-        model.add_metabolites([prot_std])
-
-        pool_met = model.metabolites.get_by_id(POOL_ID)
-        usage_rxn = cobra.Reaction(
-            _STANDARD_USAGE_RXN_ID, name=_STANDARD_USAGE_RXN_ID,
-        )
-        usage_rxn.lower_bound = 0.0
-        usage_rxn.upper_bound = 1000.0
-        usage_rxn.add_metabolites({pool_met: -1.0, prot_std: 1.0})
-        usage_rxn.gene_reaction_rule = _STANDARD_NAME
-        model.add_reactions([usage_rxn])
+        _add_standard_topology(model)
 
     model.ec.genes = list(model.ec.genes) + [_STANDARD_NAME]
     model.ec.enzymes = list(model.ec.enzymes) + [_STANDARD_NAME]
@@ -384,6 +367,29 @@ def _add_standard_pseudoenzyme(
     model.ec.rxn_enz_mat = sparse.hstack(
         [model.ec.rxn_enz_mat, new_col], format="csr",
     )
+
+
+def _add_standard_topology(model: "EcModel") -> None:
+    """Add ``prot_standard``, ``usage_prot_standard`` and the ``standard``
+    gene to the cobra model of a full ecModel."""
+    comp_id = _resolve_enzyme_compartment_id(
+        model, model.adapter.params.enzyme_comp
+    )
+    prot_std = cobra.Metabolite(
+        _STANDARD_MET_ID, name=_STANDARD_MET_ID, compartment=comp_id,
+    )
+    prot_std.notes["note"] = "Standard enzyme-usage pseudometabolite"
+    model.add_metabolites([prot_std])
+
+    pool_met = model.metabolites.get_by_id(POOL_ID)
+    usage_rxn = cobra.Reaction(
+        _STANDARD_USAGE_RXN_ID, name=_STANDARD_USAGE_RXN_ID,
+    )
+    usage_rxn.lower_bound = 0.0
+    usage_rxn.upper_bound = 1000.0
+    usage_rxn.add_metabolites({pool_met: -1.0, prot_std: 1.0})
+    usage_rxn.gene_reaction_rule = _STANDARD_NAME
+    model.add_reactions([usage_rxn])
 
 
 def _assign_standard_kcat_to_missing(

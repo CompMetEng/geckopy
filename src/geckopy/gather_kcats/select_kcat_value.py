@@ -61,8 +61,8 @@ def apply_kcat_list(
     ``wildcard_level`` / ``origin`` columns the source is the bare
     token.
 
-    Rows with ``kcat == 0`` mark "no match" and are dropped before
-    aggregation.
+    Rows with ``kcat == 0`` mark "no match", and rows with a NaN kcat have
+    none; both are dropped before aggregation.
 
     For ``criteria="median"`` or ``"mean"``, the aggregated value does
     not come from a single input row, so the recorded source is that
@@ -117,7 +117,7 @@ def apply_kcat_list(
                 f"kcat_list missing required column {required!r}"
             )
 
-    nonzero = kcat_list[kcat_list["kcat"] != 0]
+    nonzero = kcat_list[(kcat_list["kcat"] != 0) & kcat_list["kcat"].notna()]
     if nonzero.empty:
         return []
 

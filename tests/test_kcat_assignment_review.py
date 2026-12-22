@@ -146,3 +146,12 @@ def test_tsv_carries_every_field():
     assert header.split("\t")[0] == "rxn_id"
     assert len(body.split("\t")) == len(header.split("\t"))
     assert "no-ec-evidence,magnitude" in body
+
+
+def test_light_isozymes_are_one_reaction():
+    """001_R2 and 002_R2 are the isozymes of one reaction: the kcat 5 is used for 1 reaction, which
+    is below repeat_min 2, so there is no finding. The full model ids give the same result."""
+    args = dict(kcats=np.array([5.0, 5.0]), sources=["custom", "custom"], ec_codes=["1.1.1.1", "1.1.1.1"],
+                repeat_min=2)
+    assert review_assignment(["R2_EXP_1", "R2_EXP_2"], **args) == []
+    assert review_assignment(["001_R2", "002_R2"], **args) == []

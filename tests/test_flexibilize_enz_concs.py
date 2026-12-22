@@ -1,4 +1,5 @@
 """Tests for flexibilize_enz_concs."""
+import importlib
 from pathlib import Path
 
 import cobra
@@ -306,3 +307,83 @@ def test_a_missing_gr_exp_is_an_error_naming_the_file_key(tmp_path):
     model = _build_toy(ModelAdapter.from_folder(tmp_path))
     with pytest.raises(ValueError, match="gr_exp is not set in model_adapter.toml"):
         flexibilize_enz_concs(model)
+
+
+def _build_two_in_series(adapter: ModelAdapter) -> EcModel:
+    """A -> B by R1, which needs 1 mg of E1 and 1 mg of E2 per unit flux; both usages are capped at 1."""
+    model = EcModel("series", adapter=adapter)
+    mets = {n: cobra.Metabolite(n, compartment="c") for n in ("A", "B", "pool", "prot_E1", "prot_E2")}
+    model.add_metabolites(list(mets.values()))
+    spec = {
+        "EX_A": ({"A": 1}, (0, 1000)),
+        "R1": ({"A": -1, "B": 1, "prot_E1": -1, "prot_E2": -1}, (0, 1000)),
+        "biomass": ({"B": -1}, (0, 1000)),
+        "prot_pool_exchange": ({"pool": 1}, (0, 1000)),
+        "usage_prot_E1": ({"pool": -1, "prot_E1": 1}, (0, 1.0)),
+        "usage_prot_E2": ({"pool": -1, "prot_E2": 1}, (0, 1.0)),
+    }
+    for rid, (st, bounds) in spec.items():
+        r = cobra.Reaction(rid)
+        r.add_metabolites({mets[m]: c for m, c in st.items()})
+        r.bounds = bounds
+        model.add_reactions([r])
+    model.objective = "biomass"
+    model.ec = EcData(
+        rxns=["R1"], kcat=np.ones(1), source=[""], notes=[""], eccodes=[""], genes=["g1", "g2"],
+        enzymes=["E1", "E2"], mw=np.full(2, 100.0), sequence=["", ""], concs=np.array([1.0, 1.0]),
+        rxn_enz_mat=sparse.csr_matrix([[1.0, 1.0]]),
+    )
+    return model
+
+
+def test_enzymes_that_limit_growth_together_are_tested_together(tmp_path, caplog):
+    # Growth is 1 (each enzyme passes 1 unit of flux), and raising one enzyme gives no gain. With both
+    # usage upper bounds at 1000 and the pool at 1000, growth reaches the target 5 (the biomass bound).
+    import logging
+    model = _build_two_in_series(_adapter(tmp_path, gr_exp=5.0, bio_rxn="biomass"))
+    with caplog.at_level(logging.INFO):
+        result = flexibilize_enz_concs(model)
+    assert "several enzymes limit growth together" in caplog.text
+    assert "not related to enzyme constraints" not in caplog.text
+    assert result.uniprot_ids == []
+    assert model.reactions.usage_prot_E1.upper_bound == 1.0
+    assert model.reactions.usage_prot_E2.upper_bound == 1.0
+
+
+def test_a_small_gain_of_all_enzymes_together_is_a_gain(tmp_path, caplog):
+    # Both enzymes pass 0.0195 units of flux and the target is 0.02: the gain of 0.0005 is below 0.001.
+    import logging
+    model = _build_two_in_series(_adapter(tmp_path, gr_exp=0.02, bio_rxn="biomass"))
+    for enzyme in ("E1", "E2"):
+        model.reactions.get_by_id(f"usage_prot_{enzyme}").upper_bound = 0.0195
+    with caplog.at_level(logging.INFO):
+        flexibilize_enz_concs(model)
+    assert "several enzymes limit growth together" in caplog.text
+    assert "not related to enzyme constraints" not in caplog.text
+
+
+def test_the_biomass_bound_is_restored_when_no_enzyme_is_measured(tmp_path):
+    adapter = _adapter(tmp_path, gr_exp=5.0, bio_rxn="biomass")
+    model = _build_toy(adapter, enzyme_ub=1.0, measured_conc=1.0)
+    model.reactions.get_by_id("biomass").upper_bound = 1.0
+    model.ec.concs = np.array([np.nan])
+    with pytest.raises(ValueError):
+        flexibilize_enz_concs(model, exp_growth=5.0)
+    assert model.reactions.get_by_id("biomass").upper_bound == 1.0
+
+
+def test_every_bound_is_restored_when_the_solver_raises(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path, gr_exp=5.0, bio_rxn="biomass")
+    model = _build_toy(adapter, enzyme_ub=1.0, measured_conc=1.0)
+    model.reactions.get_by_id("biomass").upper_bound = 1.0
+
+    def failing_solver(*args, **kwargs):
+        raise RuntimeError("solver failed")
+
+    # The package exports the function under the name of its module.
+    module = importlib.import_module("geckopy.limit_proteins.flexibilize_enz_concs")
+    monkeypatch.setattr(module, "optimize_model", failing_solver)
+    with pytest.raises(RuntimeError, match="solver failed"):
+        flexibilize_enz_concs(model, exp_growth=5.0)
+    assert model.reactions.get_by_id("biomass").upper_bound == 1.0
+    assert model.reactions.get_by_id("usage_prot_E").upper_bound == 1.0

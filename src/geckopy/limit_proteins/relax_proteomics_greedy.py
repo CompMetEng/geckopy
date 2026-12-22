@@ -81,7 +81,8 @@ def relax_proteomics_greedy(
         Safety cap on the number of relaxations; raises ``RuntimeError``
         when growth is still below ``minimal_growth`` after that many and
         candidates remain. When no candidate is left, a warning is logged
-        and the result has ``converged=False``.
+        and the result has ``converged=False``. When the function raises an
+        error, the usage upper bounds of the candidates are restored.
     default_upper_bound
         Value to restore on a relaxed usage reaction. Matches the
         default set by ``add_protein_usage_reactions``.
@@ -100,6 +101,23 @@ def relax_proteomics_greedy(
     geckopy/experimental/relaxation.py (relax_proteomics_greedy).
     """
     candidates = _eligible_enzymes(model, enzyme_set, default_upper_bound)
+    saved_bounds = [(r, r.bounds) for r in (model.enzymes.get_by_id(u).usage_reaction for u in candidates)]
+    try:
+        return _relax_greedy(model, minimal_growth, max_iterations, default_upper_bound, candidates)
+    except BaseException:
+        for r, bounds in saved_bounds:
+            r.bounds = bounds
+        raise
+
+
+def _relax_greedy(
+    model: "EcModel",
+    minimal_growth: float,
+    max_iterations: int,
+    default_upper_bound: float,
+    candidates: set[str],
+) -> GreedyRelaxResult:
+    """Run ``relax_proteomics_greedy`` with its candidates selected."""
     relaxed: dict[str, float] = {}
     trace: list[RelaxationStep] = []
 

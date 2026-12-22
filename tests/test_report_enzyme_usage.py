@@ -325,3 +325,36 @@ def test_negative_top_abs_usage_raises():
     ud = enzyme_usage(model, model.optimize().fluxes)
     with pytest.raises(ValueError, match="top_abs_usage"):
         report_enzyme_usage(model, ud, top_abs_usage=-2)
+
+
+def test_a_reaction_is_listed_when_its_usage_is_above_the_threshold_not_its_flux():
+    # E is capped at 1e-6 mg/gDCW and runs at the cap. prot_E has the coefficient -20 in R_AB,
+    # so R_AB has the flux 1e-6 / 20 = 5e-8 (below 1e-7) and draws 20 * 5e-8 = 1e-6 mg/gDCW.
+    model = _build_single_enzyme_model(enzyme_ub=1e-6)
+    model.reactions.get_by_id("R_AB").add_metabolites({model.metabolites.get_by_id("prot_E"): -19.0})
+    sol = model.optimize()
+    assert sol.fluxes["R_AB"] == pytest.approx(5e-8)
+    ud = enzyme_usage(model, sol.fluxes)
+    rep = report_enzyme_usage(model, ud)
+    assert list(rep.high_cap_usage["rxn_id"]) == ["R_AB"]
+    assert list(rep.top_abs_usage["rxn_id"]) == ["R_AB"]
+
+
+def test_solver_noise_is_left_out_below_the_threshold():
+    # E is capped at 1e-8 mg/gDCW, below 1e-7: R_AB draws 20 * 5e-10 = 1e-8. A second reaction with a
+    # flux of 1e-16 draws 2e-15 and is left out.
+    model = _build_single_enzyme_model(enzyme_ub=1e-8)
+    prot = model.metabolites.get_by_id("prot_E")
+    model.reactions.get_by_id("R_AB").add_metabolites({prot: -19.0})
+    other = model.reactions.get_by_id("R_AB").copy()
+    other.id = "R_other"
+    model.add_reactions([other])
+    ec = model.ec
+    for name in ("rxns", "source", "notes", "eccodes"):
+        setattr(ec, name, [*getattr(ec, name), "R_other" if name == "rxns" else ""])
+    ec.kcat = np.append(ec.kcat, ec.kcat[0])
+    ec.rxn_enz_mat = sparse.vstack([ec.rxn_enz_mat, ec.rxn_enz_mat[0]], format="csr")
+    fluxes = {r.id: 0.0 for r in model.reactions}
+    fluxes |= {"R_AB": 5e-10, "usage_prot_E": 1e-8, "R_other": 1e-16}
+    rep = report_enzyme_usage(model, enzyme_usage(model, fluxes))
+    assert list(rep.high_cap_usage["rxn_id"]) == ["R_AB"]

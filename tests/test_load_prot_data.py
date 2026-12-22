@@ -396,3 +396,26 @@ def test_cut_lowest_removes_the_first_of_tied_values(tmp_path, zeros_as_measured
         p, [1], add_stdevs=0.0, cut_lowest=10.0, zeros_as_measured=zeros_as_measured,
     )
     assert pd.uniprot_ids == [f"P{i}" for i in range(2, 11)]
+
+
+def test_a_cell_that_is_not_a_number_raises_with_row_and_column(tmp_path):
+    # P2 is row 2 and its second replicate is column 3; the cell has a decimal comma.
+    p = tmp_path / "p.tsv"
+    _write_tsv(p, [["uniprot", "r1", "r2", "r3"], ["P1", "1", "2", "3"], ["P2", "1", "1,5", "3"]])
+    with pytest.raises(ValueError, match=r"row 2 .*column 3.*decimal comma"):
+        load_prot_data(p, [3], filter_data=False)
+    _write_tsv(p, [["uniprot", "r1", "r2", "r3"], ["P1", "n.d.", "2", "3"]])
+    with pytest.raises(ValueError, match=r"row 1 .*column 2.*'n\.d\.'") as error:
+        load_prot_data(p, [3], filter_data=False)
+    assert "decimal comma" not in str(error.value)
+
+
+def test_the_documented_tokens_and_empty_cells_stay_missing_values(tmp_path):
+    # P2 has no value left and is dropped; P1 has the mean 2 and P3 its one value 4.
+    p = tmp_path / "p.tsv"
+    _write_tsv(p, [
+        ["uniprot", "r1", "r2", "r3"], ["P1", "1", "2", "3"], ["P2", "NA", "na", "NaN"], ["P3", "#VALUE!", "", "4"],
+    ])
+    result = load_prot_data(p, [3], filter_data=False)
+    assert result.uniprot_ids == ["P1", "P3"]
+    np.testing.assert_allclose(result.abundances, [[2.0], [4.0]])

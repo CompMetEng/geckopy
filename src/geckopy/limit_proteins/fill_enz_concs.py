@@ -38,7 +38,10 @@ def fill_enz_concs(
     then writes each (uniprot_id, abundance) pair into the slot
     matching ``model.ec.enzymes``. UniProt IDs absent from
     ``model.ec.enzymes`` are silently ignored. Enzymes absent from
-    ``prot_data`` keep their NaN.
+    ``prot_data`` keep their NaN. A UniProt ID that occurs in several rows
+    takes the last measured value: a row without a value (NaN) never
+    replaces a measured one, and a warning names the IDs that have
+    different measured values.
 
     A NaN entry in ``model.ec.concs`` means that the protein was not
     measured, and the usage of the enzyme draws from the protein pool. An
@@ -94,6 +97,7 @@ def fill_enz_concs(
         return
 
     enzyme_to_idx = {enz: i for i, enz in enumerate(model.ec.enzymes)}
+    different: list[str] = []
     for uid, conc in zip(prot_data.uniprot_ids, column):
         idx = enzyme_to_idx.get(uid)
         if idx is None:
@@ -103,5 +107,15 @@ def fill_enz_concs(
             raise ValueError(
                 f"prot_data has a negative abundance ({value:g}) for {uid!r}."
             )
+        # A row without a value never replaces a measured one
+        if np.isnan(value):
+            continue
+        if not np.isnan(concs[idx]) and concs[idx] != value and uid not in different:
+            different.append(uid)
         concs[idx] = value
+    if different:
+        logger.warning(
+            "fill_enz_concs: prot_data has different measured values for %s; "
+            "the last row of each is used.", ", ".join(different),
+        )
     model.ec.concs = concs

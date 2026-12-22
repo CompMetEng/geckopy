@@ -1,4 +1,5 @@
 """Tests for relax_enz_concs: the least total relaxation, in one LP."""
+import importlib
 from pathlib import Path
 
 import cobra
@@ -116,3 +117,52 @@ def test_a_missing_gr_exp_is_an_error_naming_the_file_key(tmp_path):
         relax_enz_concs(model)
     # An explicit growth rate needs no gr_exp.
     relax_enz_concs(model, exp_growth=8.0)
+
+
+def _blocked_e1_route(tmp_path, gr_exp):
+    """R1 (E1) is closed, so growth is the flux through R2 (E2, 1 mg per unit flux, supply 10).
+
+    E1 is measured at 2 mg; E2 has no measurement and its usage upper bound is 0."""
+    model = _two_routes(_adapter(tmp_path, gr_exp=gr_exp), {"E1": 2.0, "E2": 0.0})
+    model.reactions.R1.bounds = (0, 0)
+    model.ec.concs = np.array([2.0, np.nan])
+    return model
+
+
+def test_an_unmeasured_enzyme_that_limits_growth_is_named(tmp_path):
+    # No relaxation of E1 or the pool gives growth. With all usage upper bounds at 1000 growth is
+    # 10 (the supply), at least the target 8, so the message names E2 and does not say that
+    # protein does not limit.
+    model = _blocked_e1_route(tmp_path, gr_exp=8.0)
+    with pytest.raises(ValueError, match="without a measured concentration.*E2") as error:
+        relax_enz_concs(model)
+    assert "not limited by protein" not in str(error.value)
+    assert model.reactions.usage_prot_E2.upper_bound == 0.0
+    assert model.reactions.usage_prot_E1.upper_bound == 2.0
+    assert model.reactions.prot_pool_exchange.upper_bound == 1000.0
+
+
+def test_the_biomass_bound_is_restored_when_the_target_is_unreachable(tmp_path):
+    model = _two_routes(_adapter(tmp_path, gr_exp=20.0), {"E1": 2.0, "E2": 2.0})  # supply caps growth at 10
+    model.reactions.biomass.upper_bound = 5.0
+    with pytest.raises(ValueError):
+        relax_enz_concs(model)
+    assert model.reactions.biomass.bounds == (0.0, 5.0)
+
+
+def test_every_bound_is_restored_when_the_solver_raises(tmp_path, monkeypatch):
+    model = _two_routes(_adapter(tmp_path, gr_exp=8.0), {"E1": 2.0, "E2": 2.0})
+    model.reactions.biomass.upper_bound = 5.0
+
+    def failing_solver(*args, **kwargs):
+        raise RuntimeError("solver failed")
+
+    # The package exports the function under the name of its module.
+    module = importlib.import_module("geckopy.limit_proteins.relax_enz_concs")
+    monkeypatch.setattr(module, "optimize_model", failing_solver)
+    with pytest.raises(RuntimeError, match="solver failed"):
+        relax_enz_concs(model)
+    assert model.reactions.biomass.bounds == (0.0, 5.0)
+    assert model.reactions.usage_prot_E1.upper_bound == 2.0
+    assert model.reactions.usage_prot_E2.upper_bound == 2.0
+    assert model.reactions.prot_pool_exchange.upper_bound == 1000.0

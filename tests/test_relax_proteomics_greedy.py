@@ -130,3 +130,34 @@ def test_empty_enzyme_set_makes_no_enzyme_eligible():
     )
     assert result.relaxed == {}
     assert result.trace == []
+
+
+def test_the_usage_bounds_are_restored_when_the_iteration_limit_is_reached():
+    # With max_iterations=1 and a target that is not reachable, the function raises
+    # RuntimeError after it relaxed one enzyme; every usage upper bound is back at its value.
+    model, _ = _ec_with_tight_concs()
+    before = {r.id: r.upper_bound for r in model.reactions if r.id.startswith("usage_prot_")}
+    with pytest.raises(RuntimeError, match="Did not converge"):
+        relax_proteomics_greedy(model, minimal_growth=1e9, max_iterations=1)
+    after = {r.id: r.upper_bound for r in model.reactions if r.id.startswith("usage_prot_")}
+    assert after == before
+
+
+def test_the_usage_bounds_are_restored_when_the_solver_raises(monkeypatch):
+    model, _ = _ec_with_tight_concs()
+    before = {r.id: r.upper_bound for r in model.reactions if r.id.startswith("usage_prot_")}
+    calls = []
+    original = type(model).slim_optimize
+
+    def failing_second_solve(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("solver failed")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(model), "slim_optimize", failing_second_solve)
+    with pytest.raises(RuntimeError, match="solver failed"):
+        relax_proteomics_greedy(model, minimal_growth=1e9, max_iterations=5)
+    monkeypatch.undo()
+    after = {r.id: r.upper_bound for r in model.reactions if r.id.startswith("usage_prot_")}
+    assert after == before

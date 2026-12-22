@@ -319,3 +319,19 @@ def test_output_can_feed_apply_kcat_list(tmp_path):
     # apply_kcat_list lowercases the source token (no fuzzy metadata).
     assert model.ec.source == ["dlkcat", "dlkcat"]
     np.testing.assert_array_equal(model.ec.kcat, [5.0, 7.0])
+
+
+def test_first_line_is_a_header_only_when_its_kcat_is_not_a_number(tmp_path):
+    """A file without a header is read from its first line; the same rows after a header line
+    give the same kcats."""
+    model = _ec_model(["r1", "r2"], ["alpha"])
+    rows = ["r1\tg1\talpha\tCC\tM1\t5.0\n", "r2\tg2\talpha\tCC\tM2\t7.5\n"]
+    plain = tmp_path / "plain.tsv"
+    plain.write_text("".join(rows), encoding="utf-8")
+    df = _read_dlkcat_output(model, plain)
+    assert list(df["rxn_id"]) == ["r1", "r2"]
+    assert list(df["kcat"]) == [5.0, 7.5]
+    with_header = _write_dlkcat_output(tmp_path, [r.rstrip("\n").split("\t") for r in rows])
+    df = _read_dlkcat_output(model, with_header)
+    assert list(df["rxn_id"]) == ["r1", "r2"]
+    assert list(df["kcat"]) == [5.0, 7.5]

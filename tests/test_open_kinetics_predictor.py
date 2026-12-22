@@ -421,3 +421,37 @@ def test_okp_engine_is_private():
         for module in (geckopy, gather_kcats, okp):
             assert not hasattr(module, name)
             assert name not in getattr(module, "__all__", [])
+
+
+def test_parse_assigns_only_to_reactions_with_the_pair_in_the_input():
+    """Ra: A + ATP -> B + ADP and Rb: ATP -> C share one enzyme. ATP and ADP are a currency pair,
+    so the input has A for Ra and ATP for Rb: the prediction for ATP goes to Rb alone."""
+    model = EcModel("test")
+    mets = {}
+    for mid, name, smi in [("A", "metabolite a", "CCO"), ("ATP", "ATP", "NCCO"), ("B", "metabolite b", "CCC"),
+                           ("ADP", "ADP", "NCCN"), ("C", "metabolite c", "CCCC")]:
+        m = cobra.Metabolite(mid, compartment="c")
+        m.name = name
+        m.annotation["smiles"] = smi
+        mets[mid] = m
+    model.add_metabolites(list(mets.values()))
+    for rid, stoich in [("Ra", {"A": -1.0, "ATP": -1.0, "B": 1.0, "ADP": 1.0}), ("Rb", {"ATP": -1.0, "C": 1.0})]:
+        rxn = cobra.Reaction(rid)
+        rxn.add_metabolites({mets[k]: v for k, v in stoich.items()})
+        model.add_reactions([rxn])
+    mat = sparse.lil_matrix((2, 1), dtype=float)
+    mat[0, 0] = mat[1, 0] = 1.0
+    model.ec = EcData(
+        rxns=["Ra", "Rb"], kcat=np.full(2, np.nan), source=[""] * 2, notes=[""] * 2, eccodes=[""] * 2,
+        genes=["g1"], enzymes=["g1"], mw=np.zeros(1), sequence=["S1"], concs=np.full(1, np.nan),
+        rxn_enz_mat=mat.tocsr(),
+    )
+    csv_text = (
+        "kcat (1/s),Source kcat,Extra Info kcat,Protein Sequence,Substrate\n"
+        "12.5,Prediction from CataPro,,S1,CCO\n"
+        "3.2,Prediction from CataPro,,S1,NCCO\n"
+    )
+    df = _parse_okp_output(model, csv_text)
+    assert list(df["rxn_id"]) == ["Ra", "Rb"]
+    assert list(df["substrates"]) == [["metabolite a"], ["ATP"]]
+    assert list(df["kcat"]) == [12.5, 3.2]

@@ -2,8 +2,8 @@
 
 OKP returns only (kcat, Source kcat, Protein Sequence, Substrate) per
 row, so each prediction is mapped back to the matching reaction(s) via
-sequence -> ec.genes and SMILES -> metabolite -> ec.rxns, mirroring the
-MATLAB readOpenKineticsPredictorOutput. The output schema matches
+the (enzyme sequence, SMILES) pairs of the input, mirroring the MATLAB
+readOpenKineticsPredictorOutput. The output schema matches
 ``kcats_from_dlkcat`` / ``fuzzy_kcat_matching`` so it feeds
 ``apply_kcat_list`` directly.
 """
@@ -18,9 +18,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 
-from raven_toolbox.annotation import met_smiles as read_met_smiles
+from ...databases.dlkcat_ignore_lists import load_dlkcat_ignore_lists
+from ..write_dlkcat_input import extract_enzyme_substrate_pairs
 
 if TYPE_CHECKING:
+    from ...databases.dlkcat_ignore_lists import DLKcatIgnoreLists
     from ...ec_model.ec_model import EcModel
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,9 @@ _PREDICTION_PREFIX_RE = re.compile(r"^Prediction from\s+")
 def _parse_okp_output(
     model: "EcModel",
     result: str | Path,
+    *,
+    ignore_lists: "DLKcatIgnoreLists | None" = None,
+    data_dir: str | Path | None = None,
 ) -> pd.DataFrame:
     """Parse an OKP result CSV (text or path) into a kcat_list DataFrame.
 
@@ -71,6 +76,12 @@ def _parse_okp_output(
     model
         EcModel with ``ec.rxns``, ``ec.genes``, ``ec.sequence``,
         ``ec.rxn_enz_mat`` and per-metabolite SMILES populated.
+    ignore_lists, data_dir
+        The ignored and currency metabolites that were left out of the input:
+        loaded ``DLKcatIgnoreLists``, or the project ``data`` folder to load
+        them from (default: the lists included with geckopy). A prediction is
+        assigned only to the reactions in which its (enzyme sequence, SMILES)
+        pair was in the input.
     result
         Either the CSV text or a path to the result file. Expected
         columns include ``kcat (1/s)`` (CatRange: ``Predicted kcat
@@ -126,31 +137,18 @@ def _parse_okp_output(
             "finished successfully?"
         )
 
-    seq_to_proteins = _index(model.ec.sequence)
-    smiles_to_mets: dict[str, list] = {}
-    for met in model.metabolites:
-        smiles = read_met_smiles(met)
-        if smiles:
-            smiles_to_mets.setdefault(smiles, []).append(met)
-
-    if model.ec.gecko_light:
-        ec_to_cobra = [r[4:] for r in model.ec.rxns]
-    else:
-        ec_to_cobra = list(model.ec.rxns)
-
-    # metabolite id -> cobra reaction ids that consume it (coeff < 0)
-    met_consumers: dict[str, set[str]] = {}
-    for rxn in model.reactions:
-        for met, coeff in rxn.metabolites.items():
-            if coeff < 0:
-                met_consumers.setdefault(met.id, set()).add(rxn.id)
-
-    rxn_enz_csr = model.ec.rxn_enz_mat.tocsr()
-    rxn_enz_csc = model.ec.rxn_enz_mat.tocsc()
-    n_proteins = rxn_enz_csc.shape[1]
-    protein_to_ecrxns = {
-        p: set(rxn_enz_csc[:, p].indices) for p in range(n_proteins)
-    }
+    # The (sequence, SMILES) pairs that were in the input: the pairs of every
+    # reaction after the ignored and currency metabolites are left out.
+    if ignore_lists is None:
+        ignore_lists = load_dlkcat_ignore_lists(data_dir)
+    pairs = extract_enzyme_substrate_pairs(model, ignore_lists, only_with_smiles=True)
+    # Per (sequence, SMILES), the first enzyme and substrate of each reaction.
+    pairs_of: dict[tuple[str, str], dict[str, tuple[str, str]]] = {}
+    for rxn_id, gene, substrate, smiles, sequence in zip(
+        pairs["rxn_id"], pairs["gene"], pairs["substrate"], pairs["smiles"], pairs["sequence"],
+    ):
+        if sequence:
+            pairs_of.setdefault((sequence, smiles), {}).setdefault(rxn_id, (gene, substrate))
 
     rows: list[tuple] = []
     unmatched = 0
@@ -162,45 +160,18 @@ def _parse_okp_output(
         bare_source = _PREDICTION_PREFIX_RE.sub("", df.at[idx, "Source kcat"]).strip()
         source = f"OKP-{bare_source}"
 
-        protein_idxs = seq_to_proteins.get(sequence, [])
-        mets = smiles_to_mets.get(smiles, [])
-        if not protein_idxs or not mets:
+        candidates = pairs_of.get((sequence, smiles))
+        if not candidates:
             unmatched += 1
             continue
 
-        consumer_cobra: set[str] = set()
-        for met in mets:
-            consumer_cobra |= met_consumers.get(met.id, set())
-        catalyzed_ec: set[int] = set()
-        for p in protein_idxs:
-            catalyzed_ec |= protein_to_ecrxns.get(p, set())
-
-        candidate_ec = [
-            e for e in catalyzed_ec if ec_to_cobra[e] in consumer_cobra
-        ]
-        if not candidate_ec:
-            unmatched += 1
-            continue
-
-        for ec_idx in sorted(candidate_ec):
-            catalysts = set(rxn_enz_csr[ec_idx].indices)
-            matching = [p for p in protein_idxs if p in catalysts]
-            gene = (
-                model.ec.genes[matching[0]]
-                if matching and matching[0] < len(model.ec.genes) else ""
-            )
-            cobra_id = ec_to_cobra[ec_idx]
-            sub_name = ""
-            for met in mets:
-                if cobra_id in met_consumers.get(met.id, set()):
-                    sub_name = met.name
-                    break
-            rows.append((model.ec.rxns[ec_idx], source, sub_name, gene, kcat, sim))
+        for rxn_id, (gene, sub_name) in candidates.items():
+            rows.append((rxn_id, source, sub_name, gene, kcat, sim))
 
     if unmatched:
         logger.warning(
             "_parse_okp_output: %d result row(s) could not be mapped to an "
-            "ec.rxn (sequence and/or SMILES not in the model).", unmatched,
+            "ec.rxn (no enzyme and substrate of the input has this sequence and SMILES).", unmatched,
         )
     if not rows:
         raise ValueError(
@@ -236,11 +207,3 @@ def _read_text(result: str | Path) -> str:
     if path.is_file():
         return path.read_text(encoding="utf-8")
     return result
-
-
-def _index(values: list[str]) -> dict[str, list[int]]:
-    out: dict[str, list[int]] = {}
-    for i, value in enumerate(values):
-        if value:
-            out.setdefault(value, []).append(i)
-    return out

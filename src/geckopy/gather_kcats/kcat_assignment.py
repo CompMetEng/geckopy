@@ -23,7 +23,10 @@ from .get_standard_kcat import assign_standard_kcat
 from .kcat_source_format import format_kcat_source, is_standard_source
 from .kcat_sources import (
     DEFAULT_OKP_METHOD,
+    OKP_COMBINE_METHODS,
+    OKP_METHODS,
     _okp_method_names,
+    kcat_source_inputs,
     load_kcat_source,
     okp_file,
     okp_method_of_file,
@@ -142,6 +145,41 @@ def _expand(tokens: list[str], config: KcatAssignmentConfig) -> list[str]:
     for t in tokens:
         out.extend(okp_file(m) for m in _okp_names(config)) if t == "okp" else out.append(t)
     return list(dict.fromkeys(out))
+
+
+def check_okp_combinable(adapter: "ModelAdapter") -> None:
+    """Refuse an OKP method that a stage combines and that has no combination parameters.
+
+    The parameters are those of ``kcatCombineParams.tsv`` in the project's
+    ``data/brenda`` folder when it has the file, otherwise those of geckopy's
+    BRENDA release (all OKP methods but CatRange, which predicts classes).
+    A method that no stage combines is not checked.
+
+    Raises
+    ------
+    ValueError
+        Naming the methods without parameters and the methods that can be combined.
+    """
+    try:
+        config = kcat_assignment_config(adapter)
+        combined = {t for st in config.stages if st.action == "combine" for t in _expand(st.sources, config)}
+    except ValueError:
+        return  # other errors of the configuration are reported where it is used
+    project_file = Path(adapter.params.path) / "data" / "brenda" / "kcatCombineParams.tsv"
+    if project_file.is_file():
+        from .combine_kcats import load_combine_params
+
+        with_parameters = load_combine_params(project_file).sources()
+        combinable = [m for m in OKP_METHODS if okp_file(m) in with_parameters]
+    else:
+        combinable = list(OKP_COMBINE_METHODS)
+    refused = [m for m in OKP_METHODS if okp_file(m) in combined and m not in combinable]
+    if refused:
+        raise ValueError(
+            f"{adapter.params.path / 'model_adapter.toml'}: {', '.join(refused)} has no parameters in "
+            f"kcatCombineParams.tsv and a stage of [kcat_assignment] combines it. Methods that can "
+            f"be combined: {', '.join(combinable)}."
+        )
 
 
 def _combine_params(adapter: "ModelAdapter"):
@@ -431,8 +469,11 @@ def update_kcat_sources(
     :func:`kcats_from_ec_tree`, :func:`kcats_from_dlkcat` and
     :func:`kcats_from_okp`. A file is outdated when its header records other
     settings than ``[kcat_sources.<name>]`` asks for (presets set these for
-    brenda and ec_tree) or, for brenda and ec_tree, another BRENDA release
-    than the BRENDA files in use. DLKcat reads ``data/DLKcat.tsv`` if it
+    brenda and ec_tree), other EC numbers, enzymes, sequences or SMILES than
+    the model has (as far as the header records the data the file was
+    computed from; a file without that record is not compared), or, for
+    brenda, ec_tree and homologs, another BRENDA release than the BRENDA
+    files in use. DLKcat reads ``data/DLKcat.tsv`` if it
     exists and otherwise predicts with the DLKcat method of
     OpenKineticsPredictor (see :func:`kcats_from_dlkcat`); OKP and DLKcat
     submit or fetch a job and report it as pending while it runs; they need
@@ -468,6 +509,16 @@ def update_kcat_sources(
                 if key not in recorded or not _same(recorded[key], value):
                     status, note = "outdated", f"{key} differs from model_adapter.toml"
                     break
+            recorded_inputs = json.loads(meta.get("inputs") or "{}")
+            labels = {"ec": "EC numbers", "enzymes": "enzymes", "sequences": "sequences", "smiles": "SMILES"}
+            keys = [k for k in recorded_inputs if k in labels] if status == "current" else []
+            current = kcat_source_inputs(model, keys)
+            for key in keys:
+                if recorded_inputs[key] != current[key]:
+                    status, note = "outdated", f"{labels[key]} of the model differ from those of the file"
+                    break
+            if status == "current" and not recorded_inputs and name != "dlkcat":
+                note = "no record of its inputs; delete the file to gather it again"
             if status == "current" and name in ("ec_tree", "homologs"):
                 release = _measurements(adapter).attrs.get("release", "")
                 if release and meta.get("data") and meta["data"] != release:

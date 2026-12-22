@@ -44,8 +44,10 @@ def _read_dlkcat_output(
     src/gather_kcats/readDLKcatOutput.m.
 
     The input file is the 6-column TSV that DLKcat writes (see
-    ``kcats_from_dlkcat`` with ``via="docker"``), with one header line and columns
-    ``rxn_id, gene, substrate, smiles, sequence, kcat``. Rows whose
+    ``kcats_from_dlkcat`` with ``via="docker"``), with columns
+    ``rxn_id, gene, substrate, smiles, sequence, kcat``. The first line is
+    a header, and is skipped, when its kcat field is not a number; a file
+    without a header is read from its first line. Rows whose
     kcat column is not a finite number (``"NA"``, ``"None"``, empty,
     ``"inf"``, ``"1.2.3"``) are dropped before the reactions are validated
     against the model.
@@ -101,11 +103,14 @@ def _read_dlkcat_output(
     df = pd.read_csv(
         file_path,
         sep="\t",
-        header=0,
+        header=None,
         names=["rxn_id", "gene", "substrate", "smiles", "sequence", "kcat"],
         dtype=str,
         keep_default_na=False,
     )
+    # The first line is a header when its kcat field is not a number.
+    if len(df) and np.isnan(pd.to_numeric(df["kcat"].iloc[0], errors="coerce")):
+        df = df.iloc[1:].reset_index(drop=True)
 
     numeric_kcat = pd.to_numeric(df["kcat"], errors="coerce")
     numeric_kcat = numeric_kcat.where(np.isfinite(numeric_kcat))

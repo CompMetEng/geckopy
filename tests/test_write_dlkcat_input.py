@@ -454,3 +454,31 @@ def test_a_list_valued_smiles_is_still_matched_against_the_ignore_list(tmp_path)
         model, tmp_path / "DLKcat.tsv", _ignore_lists(ignore_smiles=["O"]),
     )
     assert set(df["substrate"]) == {"alpha"}
+
+
+def test_pairs_are_found_without_a_dense_stoichiometric_matrix(tmp_path, monkeypatch):
+    """The ignored and currency metabolites are left out on sparse storage: the result is that of
+    the dense computation, and no sparse matrix is turned into a dense array."""
+    model = _ec_model(
+        [("r1", [("atp", -1.0, "ATP"), ("glc", -1.0, "glucose"), ("adp", 1.0, "ADP"),
+                 ("g6p", 1.0, "glucose-6-phosphate")]),
+         ("r2", [("atp", -1.0, "ATP"), ("adp", 1.0, "ADP")]),
+         ("r3", [("w", -1.0, "Water"), ("glc", -1.0, "glucose"), ("X", 1.0, "X")])],
+        genes_per_rxn={"r1": ["g1"], "r2": ["g1", "g2"], "r3": ["g2"]},
+        met_smiles={"atp": "SMI_ATP", "glc": "SMI_GLC", "w": "O"},
+    )
+
+    def no_dense(self, *args, **kwargs):
+        raise AssertionError("a sparse matrix was made dense")
+
+    for name in ("csr_matrix", "csc_matrix", "coo_matrix", "lil_matrix", "dia_matrix"):
+        monkeypatch.setattr(getattr(sparse, name), "toarray", no_dense)
+    out = tmp_path / "DLKcat.tsv"
+    df = _write_dlkcat_input(
+        model, out, _ignore_lists(ignore_names=["water"], currency_pairs=[("atp", "adp")]),
+    )
+    # r1 keeps glucose, r2 keeps ATP (its only substrate), r3 keeps glucose; reaction by
+    # reaction, a reaction's genes in the order of the enzyme matrix.
+    assert list(zip(df["rxn_id"], df["gene"], df["substrate"])) == [
+        ("r1", "g1", "glucose"), ("r2", "g1", "ATP"), ("r2", "g2", "ATP"), ("r3", "g2", "glucose"),
+    ]

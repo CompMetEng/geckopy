@@ -411,7 +411,7 @@ def _check_source_values(name: str, table: dict, file: Path | str) -> None:
         if not isinstance(method, str) and not (
             isinstance(method, list) and method and all(isinstance(m, str) for m in method)
         ):
-            raise ValueError(f"{file}: kcat_sources.okp.method must be a string")
+            raise ValueError(f"{file}: kcat_sources.okp.method must be a string or a non-empty list of strings")
         from ..gather_kcats.kcat_sources import _okp_method_names
 
         _okp_method_names(method)

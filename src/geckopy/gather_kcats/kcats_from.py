@@ -22,7 +22,7 @@ import pandas as pd
 from ..databases import load_brenda_data, load_brenda_measurements, load_dlkcat_ignore_lists, load_phyl_dist
 from .ec_tree import ECTree
 from .fuzzy_kcat_matching import fuzzy_kcat_matching
-from .kcat_sources import format_number, kcat_source_file, okp_file, save_kcat_source
+from .kcat_sources import format_number, kcat_source_file, kcat_source_inputs, okp_file, save_kcat_source
 from .open_kinetics_predictor.run import _fetch_open_kinetics_predictor, _submit_open_kinetics_predictor
 from .open_kinetics_predictor.parse_output import _parse_okp_output
 from .read_dlkcat_output import _read_dlkcat_output
@@ -166,6 +166,7 @@ def kcats_from_brenda(
         path = save_kcat_source(
             model, kcat_list, save_as, adapter=adapter, generator="kcats_from_brenda",
             parameters=parameters, data=_brenda_release(folder),
+            inputs=kcat_source_inputs(model, ["ec"]),
         )
         logger.info("BRENDA kcats for %d reactions written to %s",
                     int((kcat_list["kcat"] > 0).sum()), path)
@@ -268,12 +269,15 @@ def kcats_from_ec_tree(
         path = save_kcat_source(
             model, kcat_list, save_as, adapter=adapter, generator="kcats_from_ec_tree",
             parameters=parameters, data=measurements.attrs.get("release", ""),
+            inputs=kcat_source_inputs(model, ["ec"]),
         )
         logger.info("EC-tree kcats for %d reactions written to %s", len(kcat_list), path)
     return kcat_list
 
 
 _DLKCAT_VIA = ("okp", "file", "docker")
+#: The model data the predictions of enzyme-substrate pairs are computed from.
+_PAIR_INPUTS = ["enzymes", "sequences", "smiles"]
 
 
 def kcats_from_dlkcat(
@@ -299,7 +303,9 @@ def kcats_from_dlkcat(
       example of a GECKO 3 project.
     - ``"docker"``: a local run of DLKcat in its Docker image, which needs
       Docker. This is the older method; ``"okp"`` runs the same predictor
-      without Docker. A run records how many reactions it covered in
+      without Docker. The input goes to a temporary file, and
+      ``data/DLKcat.tsv`` is replaced with the predictions only when the run
+      succeeds. A run records how many reactions it covered in
       ``data/DLKcat_run.txt``, so that the source file says so also when the
       output is read later.
 
@@ -356,9 +362,13 @@ def kcats_from_dlkcat(
                 "A local DLKcat run needs Docker, which was not found. Install it from "
                 "https://www.docker.com, or use via='okp'."
             )
-        _write_dlkcat_input(model, dlkcat_file, load_dlkcat_ignore_lists(data_dir),
-                           ec_rxns=ec_rxns, overwrite=True)
-        _run_dlkcat(dlkcat_file)
+        input_file = data_dir / "DLKcat_input.tsv"
+        try:
+            _write_dlkcat_input(model, input_file, load_dlkcat_ignore_lists(data_dir),
+                               ec_rxns=ec_rxns, overwrite=True)
+            _run_dlkcat(input_file, output_path=dlkcat_file)
+        finally:
+            input_file.unlink(missing_ok=True)
         run_file.write_text(f"ecRxns: {len(set(ec_rxns))}\n" if ec_rxns is not None else "",
                             encoding="utf-8", newline="\n")
     elif not dlkcat_file.is_file():
@@ -375,6 +385,7 @@ def kcats_from_dlkcat(
         path = save_kcat_source(
             model, kcat_list, save_as, adapter=adapter, generator="kcats_from_dlkcat",
             parameters=parameters,
+            inputs=kcat_source_inputs(model, _PAIR_INPUTS) if via == "docker" else None,
         )
         logger.info("DLKcat kcats written to %s", path)
     return kcat_list, True
@@ -408,7 +419,7 @@ def _adopt_shared_result(model: "EcModel", data_dir: Path, method: str, job_file
     job = _read_job_file(data_dir / "OKP_job.txt")
     ok = shared.is_file() and "jobId" in job and job.get("method", "").lower() == method.lower()
     if ok:
-        sources = [str(x) for x in _parse_okp_output(model, shared)["source"]]
+        sources = [str(x) for x in _parse_okp_output(model, shared, data_dir=data_dir)["source"]]
         predicted = [x for x in sources if x.lower().startswith("okp-") and x.lower() not in _DATABASE_SOURCES]
         ok = bool(predicted) and all(x.lower() == f"okp-{method}".lower() for x in predicted)
     if not ok:
@@ -525,7 +536,7 @@ def kcats_from_okp(
                 f"No stored result of the current {method} job ({job_file}). Call kcats_from_okp "
                 f"without use_stored to fetch it."
             )
-        kcat_list, done = _parse_okp_output(model, out_file), True
+        kcat_list, done = _parse_okp_output(model, out_file, data_dir=data_dir), True
     else:
         if submitting:
             out_file.unlink(missing_ok=True)
@@ -554,6 +565,7 @@ def kcats_from_okp(
             kcat_list = kcat_list.assign(detail=[f"similarity={format_number(v)}" if pd.notna(v) else ""
                                                  for v in kcat_list["similarity"]])
         path = save_kcat_source(model, kcat_list, name, adapter=adapter, generator="kcats_from_okp",
-                                parameters=parameters, data=f"OKP job {job['jobId']}")
+                                parameters=parameters, data=f"OKP job {job['jobId']}",
+                                inputs=kcat_source_inputs(model, _PAIR_INPUTS))
         logger.info("OKP (%s) kcats written to %s", method, path)
     return kcat_list, True

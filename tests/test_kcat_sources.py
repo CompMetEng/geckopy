@@ -180,7 +180,7 @@ def test_kcats_from_dlkcat_and_okp_write_files(tmp_path, monkeypatch):
     (data / "OKP_job.txt").write_text("jobId: abc123\nmethod: CataPro\n", encoding="utf-8")
     (data / "OKP_output.csv").write_text("placeholder\n", encoding="utf-8")
     okp = _kcat_list(full).assign(source="OKP-CataPro", wildcard_level=np.nan, origin=np.nan)
-    monkeypatch.setattr(kcats_from_module, "_parse_okp_output", lambda model, path: okp)
+    monkeypatch.setattr(kcats_from_module, "_parse_okp_output", lambda model, path, **kwargs: okp)
     kcat_list, done = kcats_from_okp(full, method="CataPro", use_stored=True)
     assert done
     assert (data / "OKP_output_catapro.csv").is_file()
@@ -223,7 +223,7 @@ def test_okp_jobs_per_method(tmp_path, monkeypatch):
         (data / "OKP_output.csv").write_text(results[kw["job_id"]], encoding="utf-8")
         return True, _kcat_list(model).assign(source=results[kw["job_id"]], wildcard_level=np.nan, origin=np.nan)
 
-    def fake_parse(model, path):
+    def fake_parse(model, path, **kwargs):
         return _kcat_list(model).assign(source=Path(path).read_text(), wildcard_level=np.nan, origin=np.nan)
 
     monkeypatch.setattr(kcats_from_module, "_submit_open_kinetics_predictor", fake_submit)
@@ -459,7 +459,7 @@ def test_kcats_from_dlkcat_run_is_docker(tmp_path, monkeypatch):
     ran = []
     monkeypatch.setattr(kcats_from_module.shutil, "which", lambda name: "/bin/docker")
     monkeypatch.setattr(kcats_from_module, "_write_dlkcat_input", lambda *a, **k: ran.append("write"))
-    monkeypatch.setattr(kcats_from_module, "_run_dlkcat", lambda path: ran.append("run"))
+    monkeypatch.setattr(kcats_from_module, "_run_dlkcat", lambda path, **kwargs: ran.append("run"))
     dlkcat = _kcat_list(full).assign(source="DLKcat", wildcard_level=np.nan, origin=np.nan)
     monkeypatch.setattr(kcats_from_module, "_read_dlkcat_output", lambda model, path: dlkcat)
     _, done = kcats_from_dlkcat(full, run=True)
@@ -509,3 +509,66 @@ def test_kcats_from_brenda_rejects_an_invalid_aggregation(tmp_path):
     full = _model(_adapter(tmp_path), light=False)
     with pytest.raises(ValueError, match="^aggregation must be max or median$"):
         kcats_from_brenda(full, aggregation="mean")
+
+
+def test_failed_docker_run_keeps_the_dlkcat_output(tmp_path, monkeypatch):
+    """The input of a Docker run goes to a temporary file: a failed run leaves the earlier
+    predictions in data/DLKcat.tsv, and no input file."""
+    adapter = _adapter(tmp_path)
+    full = _model(adapter, light=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "DLKcat.tsv").write_text("R1\tP1\tm1\tC\tSEQ\t5\n", encoding="utf-8")
+    monkeypatch.setattr(kcats_from_module.shutil, "which", lambda name: "/bin/docker")
+    monkeypatch.setattr(kcats_from_module, "_write_dlkcat_input",
+                        lambda model, path, *a, **k: Path(path).write_text("input\n", encoding="utf-8"))
+
+    def failing_run(path, **kwargs):
+        raise RuntimeError("DLKcat Docker run failed")
+
+    monkeypatch.setattr(kcats_from_module, "_run_dlkcat", failing_run)
+    with pytest.raises(RuntimeError, match="failed"):
+        kcats_from_dlkcat(full, via="docker", save=False)
+    assert (data / "DLKcat.tsv").read_text(encoding="utf-8") == "R1\tP1\tm1\tC\tSEQ\t5\n"
+    assert not (data / "DLKcat_input.tsv").exists()
+
+
+def test_kcat_source_inputs_are_fingerprints_of_the_model_data(tmp_path):
+    """Equal for equal data, different when the data of the kind changes, the same
+    text as GECKO's kcatSourceInputs makes (sorted unique lines joined by a line feed)."""
+    import hashlib
+
+    from geckopy.gather_kcats.kcat_sources import kcat_source_inputs
+
+    full = _model(_adapter(tmp_path), light=False)
+    full.ec.eccodes[0] = "1.1.1.2"
+    inputs = kcat_source_inputs(full, ["ec", "enzymes", "sequences", "smiles"])
+    # lines of R1_EXP_1, R1_EXP_2, R1_REV_EXP_1, R1_REV_EXP_2 and R2 by hand
+    lines = ["R1\t1.1.1.2", "R1\t1.1.1.1", "R1_REV\t1.1.1.1", "R1_REV\t1.1.1.1", "R2\t1.1.1.1"]
+    assert inputs["ec"] == hashlib.sha256("\n".join(sorted(set(lines))).encode()).hexdigest()
+    assert inputs["smiles"] == hashlib.sha256(b"").hexdigest()
+    full.ec.eccodes[0] = "1.1.1.3"
+    changed = kcat_source_inputs(full, ["ec", "enzymes"])
+    assert changed["ec"] != inputs["ec"] and changed["enzymes"] == inputs["enzymes"]
+    with pytest.raises(ValueError, match="Unknown kind of input"):
+        kcat_source_inputs(full, ["genes"])
+
+
+def test_kcat_source_inputs_leave_out_the_standard_enzyme(tmp_path):
+    """The standard enzyme and a reaction that uses it, as assign_standard_kcat adds
+    them, do not change the fingerprints of the model."""
+    from scipy import sparse
+
+    from geckopy.gather_kcats.kcat_sources import kcat_source_inputs
+
+    full = _model(_adapter(tmp_path), light=False)
+    kinds = ["ec", "enzymes", "sequences"]
+    before = kcat_source_inputs(full, kinds)
+    n = len(full.ec.enzymes)
+    full.ec.enzymes = [*full.ec.enzymes, "standard"]
+    full.ec.sequence = [*full.ec.sequence, ""]
+    full.ec.rxns = [*full.ec.rxns, "Rx"]
+    full.ec.eccodes = [*full.ec.eccodes, ""]
+    full.ec.rxn_enz_mat = sparse.block_diag([full.ec.rxn_enz_mat, [[1.0]]], format="csr")
+    assert full.ec.rxn_enz_mat.shape[1] == n + 1
+    assert kcat_source_inputs(full, kinds) == before

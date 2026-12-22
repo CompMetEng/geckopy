@@ -86,8 +86,12 @@ def metabolite_inchikeys(model: "EcModel", substrates: pd.DataFrame) -> dict[str
 def _brenda_file(adapter: "ModelAdapter", name: str) -> Path:
     from ..databases import fetch_brenda_asset
 
-    path = Path(adapter.get_brenda_db_folder()) / name
-    return path if path.is_file() else fetch_brenda_asset([name]) / name
+    names = ["measurements.tsv.xz", name] if name == "measurements.tsv" else [name]
+    for candidate in names:
+        path = Path(adapter.get_brenda_db_folder()) / candidate
+        if path.is_file():
+            return path
+    return fetch_brenda_asset([name]) / name
 
 
 def _read_fasta(path: Path) -> dict[str, str]:
@@ -170,7 +174,7 @@ def kcats_from_homologs(
     """
     from ..adapter import resolve_adapter
     from ..databases import load_brenda_measurements, load_dlkcat_ignore_lists
-    from .kcat_sources import save_kcat_source
+    from .kcat_sources import kcat_source_inputs, save_kcat_source
     from .write_dlkcat_input import extract_enzyme_substrate_pairs
 
     adapter = resolve_adapter(model, adapter, purpose="kcats_from_homologs needs the BRENDA folder and project folder")
@@ -219,6 +223,7 @@ def kcats_from_homologs(
     if save:
         parameters = {"k": k, "min_identity": min_identity, "coverage": coverage}
         path = save_kcat_source(model, kcat_list, save_as, adapter=adapter, generator="kcats_from_homologs",
-                                parameters=parameters, data=measurements.attrs.get("release", ""))
+                                parameters=parameters, data=measurements.attrs.get("release", ""),
+                                inputs=kcat_source_inputs(model, ["enzymes", "sequences", "smiles"]))
         logger.info("Homolog kcats for %d reactions written to %s", kcat_list["rxn_id"].nunique(), path)
     return kcat_list

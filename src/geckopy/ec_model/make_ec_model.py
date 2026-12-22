@@ -232,8 +232,8 @@ def make_ec_model(
     # Only reactions that carry flux in both directions (lb < 0 < ub) and
     # are not exchange reactions are split, as MATLAB's makeEcModel.m does:
     # it passes convertToIrrev the reversible reactions without
-    # getExchangeRxns(model). A reaction with both bounds negative stays as
-    # it is.
+    # getExchangeRxns(model). A reaction with both bounds negative has been
+    # turned round above.
     reversible_rxns = [
         rxn.id
         for rxn in model.reactions

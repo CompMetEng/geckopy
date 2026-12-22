@@ -4,10 +4,19 @@
 
 ### Breaking changes
 
+* Raise a `ValueError` in `add_new_rxns_to_ec` before the model is changed when a gene of a rule is in the model but has no enzyme in `ec.genes` (was: the reaction was added without a coupling to that gene, and without a message).
 * Import `FSEOFResult` and `fseof` in `ec_fseof` from `raven_toolbox.analysis` (was: `raven_toolbox.analysis.fseof`) (#103)
 
 ### Fixes
 
+* Turn a reaction with `ub <= 0` and `lb < 0` round before the split in `make_ec_model` and `invert_backwards_only_reactions`, as one forward reaction with bounds `(-ub, -lb)` (was: only `ub == 0`; both bounds negative left the reaction as it was).
+* Make `add_new_rxns_to_ec` turn a new reaction with `lower_bound < 0` and `upper_bound <= 0` round, as one forward reaction with negated stoichiometry and bounds `(-upper_bound, -lower_bound)` (was: an error from cobra for both bounds negative, and a dead forward reaction next to `_REV` for `upper_bound == 0`).
+* Couple every gene of a nested AND rule such as `(G1 and G2) and G3` in `add_new_rxns_to_ec` (was: only the genes without a bracket).
+* Remove the `ec` rows of an isozyme that lost a subunit in `get_subset_ec_model` of a light model (was: the row stayed, with the remaining subunits only), and copy the `ec` structure once.
+* Compare the ids of the model reactions in `validate_ec` of a light model (was: always an error, as the ids in `ec.rxns` have the isozyme prefix).
+* Return the id of the model reaction in `get_reactions_from_enzyme` of a light model (was: a `KeyError`).
+* Append `.yml` to a name without extension in `save_ec_model`, as `saveEcModel` does (was: a `ValueError`).
+* Document `NewEnzyme.mw` as Da (g/mol) (was: g/mmol).
 * Take the default solver of raven-toolbox when geckopy is imported: Gurobi with a licence for genome-scale models, otherwise HiGHS (was: Gurobi whenever `gurobipy` is installed, also with its size-limited licence). `GECKOPY_SOLVER` still selects another solver.
 * Run the tests on the solver that `GECKOPY_SOLVER` names (was: always Gurobi when it is installed), and with raven-toolbox `develop` as GitHub Actions.
 

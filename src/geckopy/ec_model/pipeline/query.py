@@ -35,7 +35,9 @@ def get_reactions_from_enzyme(
     pandas.DataFrame
         One row per catalyzed reaction, with columns:
 
-        - ``rxn_id``: the reaction ID.
+        - ``rxn_id``: the reaction ID. For a gecko-light model, the ID of
+          the model reaction (without the isozyme prefix); a reaction
+          with several isozyme rows occurs once per row.
         - ``kcat``: the kcat value (1/s) from ec.kcat (0 if unset).
         - ``name``: the reaction name from the cobra model.
         - ``gpr``: the gene-protein-reaction rule.
@@ -66,6 +68,9 @@ def get_reactions_from_enzyme(
     ec_rxn_indices = np.array(col.nonzero()[0], dtype=int)
 
     rxn_ids = [model.ec.rxns[i] for i in ec_rxn_indices]
+    if model.ec.gecko_light:
+        from .populate_ec import split_light_rxn_id
+        rxn_ids = [split_light_rxn_id(r)[1] for r in rxn_ids]
     kcats = model.ec.kcat[ec_rxn_indices].tolist()
 
     names: list[str] = []

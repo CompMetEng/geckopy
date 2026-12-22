@@ -123,6 +123,23 @@ def test_make_ec_model_validates_ec_consistency():
     ec_model.validate_ec()
 
 
+def test_validate_ec_accepts_gecko_light_model():
+    """The ec.rxns ids of a light model carry the prefix of the isozyme row
+    (001_R1); validate_ec compares the ids of the model reactions."""
+    model, adapter = _load_fresh_ectestgem()
+    ec_model = make_ec_model(model, adapter, gecko_light=True)
+    assert all(r[3] == "_" for r in ec_model.ec.rxns)
+    ec_model.validate_ec()
+
+
+def test_validate_ec_still_rejects_unknown_light_reaction():
+    model, adapter = _load_fresh_ectestgem()
+    ec_model = make_ec_model(model, adapter, gecko_light=True)
+    ec_model.ec.rxns[0] = "001_NOT_A_REACTION"
+    with pytest.raises(ValueError, match="NOT_A_REACTION"):
+        ec_model.validate_ec()
+
+
 def test_make_ec_model_attaches_adapter():
     model, adapter = _load_fresh_ectestgem()
     ec_model = make_ec_model(model, adapter)

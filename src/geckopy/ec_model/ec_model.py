@@ -145,10 +145,15 @@ class EcModel(cobra.Model):
         Runs ``EcData.validate`` for the array-shape checks, then
         confirms every reaction id in ``ec.rxns`` exists in the model;
         raises ``ValueError`` (listing a few example ids) if any are
-        missing.
+        missing. The ids of a gecko-light model carry the prefix of the
+        isozyme row (``001_``), which is removed before the comparison.
         """
         self.ec.validate()
-        unknown = set(self.ec.rxns) - {r.id for r in self.reactions}
+        ec_rxns = list(self.ec.rxns)
+        if self.ec.gecko_light:
+            from .pipeline.populate_ec import split_light_rxn_id
+            ec_rxns = [split_light_rxn_id(r)[1] for r in ec_rxns]
+        unknown = set(ec_rxns) - {r.id for r in self.reactions}
         if unknown:
             preview = sorted(unknown)[:5]
             raise ValueError(

@@ -107,3 +107,15 @@ def test_round_trip_with_load_uniprot_tsv(tmp_path):
     assert len(db) == 2
     assert db.ids == ["P00330", "P00331"]
     assert db.genes == ["YOL086C", "YDL168W"]
+
+
+def test_header_only_response_raises_and_writes_no_file(tmp_path):
+    """A query without a hit returns the header line only; no file is
+    written, so a later run does not reuse it."""
+    sess = _make_session(
+        "Entry\tGene Names (ordered locus)\tEC number\tMass\tSequence\n"
+    )
+    out = tmp_path / "u.tsv"
+    with pytest.raises(RuntimeError, match="empty response"):
+        download_uniprot(55929, out, session=sess)
+    assert not out.exists()

@@ -52,6 +52,10 @@ def apply_kcat_constraints(
     assigned"; their stoichiometric coefficients are set to 0 (i.e.,
     the enzyme places no constraint on that reaction).
 
+    An enzyme with a NaN molecular weight is left out of the cost of its
+    reactions, with a warning that names the enzymes; the other enzymes of
+    the reaction keep their coefficients.
+
     The function is idempotent: existing non-zero coefficients at
     ``S[prot_<enzyme>, rxn]`` are first cleared for the reactions being
     updated, then freshly written from current ec.kcat. Running it
@@ -81,13 +85,33 @@ def apply_kcat_constraints(
     -----
     UserWarning
         If every kcat to be applied is 0 or NaN. Old coefficients are
-        still cleared in this case; nothing is written afterward.
+        still cleared in this case; nothing is written afterward. Also
+        if an enzyme of a reaction has no molecular weight.
     """
+    _warn_missing_mw(model)
     # A scipy model is edited on glpk when many reactions change: the scipy interface
     # rewrites the rows of a constraint for every changed coefficient.
     many = update_rxns is None or len(update_rxns) == 0 or len(update_rxns) >= _BULK_UPDATE
     with edit_on_fast_solver(model) if many else contextlib.nullcontext():
         _apply_kcat_constraints(model, update_rxns)
+
+
+def _warn_missing_mw(model: "EcModel") -> None:
+    """Warn about enzymes with a NaN molecular weight that a reaction uses."""
+    nan_mw = np.isnan(model.ec.mw)
+    if not nan_mw.any():
+        return
+    used = np.unique(model.ec.rxn_enz_mat.tocoo().col)
+    missing = [model.ec.enzymes[i] for i in used if nan_mw[i]]
+    if missing:
+        warnings.warn(
+            f"apply_kcat_constraints: {len(missing)} enzyme(s) have no "
+            "molecular weight and are left out of the cost of their "
+            f"reactions: {', '.join(missing[:10])}"
+            f"{'...' if len(missing) > 10 else ''}",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def _apply_kcat_constraints(
@@ -178,6 +202,8 @@ def _apply_kcat_constraints(
         updates: dict = {}
         for enz_idx, subunits in zip(enzyme_indices, subunit_counts):
             mw = float(model.ec.mw[enz_idx])
+            if np.isnan(mw):
+                continue
             coef = -subunits * mw / (kcat * 3600.0)
             met = model.metabolites.get_by_id(enz_idx_to_met_id[enz_idx])
             # Two enzyme rows can map to the same prot_<accession> metabolite
@@ -300,7 +326,7 @@ def _apply_kcat_constraints_light(
         # Step 2: find the cheapest isozyme (smallest MW_sum / kcat).
         # Each ec row contributes (kcat, MW_sum). Rows with kcat <= 0 or
         # MW_sum == 0 (no enzyme matched in the coupling matrix) are
-        # ignored. NaN MW values are treated as missing.
+        # ignored. NaN MW values are left out of the sum.
         best_cost = float("inf")
         best_mw_sum = 0.0
         best_kcat = 0.0
@@ -311,9 +337,7 @@ def _apply_kcat_constraints_light(
             row = rxn_enz_mat_csr.getrow(r)
             if row.nnz == 0:
                 continue
-            mw_for_row = mw[row.indices]
-            if np.any(np.isnan(mw_for_row)):
-                continue
+            mw_for_row = np.nan_to_num(mw[row.indices], nan=0.0)
             mw_sum = float(np.sum(row.data * mw_for_row))
             if mw_sum <= 0:
                 continue

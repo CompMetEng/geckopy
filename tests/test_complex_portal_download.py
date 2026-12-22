@@ -415,3 +415,76 @@ def test_search_paginates(monkeypatch):
 
     result = get_complex_data(taxonomic_id=9606)
     assert {r.complex_id for r in result} == {"CPX-1", "CPX-2", "CPX-3"}
+
+
+def _part(identifier, n, kind="protein"):
+    return {"interactorType": kind, "name": identifier,
+            "identifier": identifier,
+            "stochiometry": f"minValue: {n}, maxValue: {n}"}
+
+
+def test_shared_protein_in_two_subcomplexes_is_summed_once(monkeypatch):
+    """S1 = {PA:1, PB:1}, S2 = {PA:1}, C = 1 x S1 + 1 x S2.
+
+    PA occurs in both sub-complexes, so PA = 1 + 1 = 2 and PB = 1.
+    """
+    responses = {
+        "search/*": (200, {
+            "size": 3, "totalNumberOfResults": 3,
+            "elements": [{"complexAC": "S1"}, {"complexAC": "S2"},
+                         {"complexAC": "C"}],
+        }),
+        "complex/S1": (200, {"complexAc": "S1", "participants": [
+            _part("PA", 1), _part("PB", 1)]}),
+        "complex/S2": (200, {"complexAc": "S2", "participants": [
+            _part("PA", 1)]}),
+        "complex/C": (200, {"complexAc": "C", "participants": [
+            _part("S1", 1, "stable complex"), _part("S2", 1, "stable complex")]}),
+    }
+    _install_fake_session(monkeypatch, responses)
+    c = next(r for r in get_complex_data(9606) if r.complex_id == "C")
+    assert c.protein_ids == ["PA", "PB"]
+    assert c.stoichiometry == [2, 1]
+
+
+def test_failed_detail_requests_are_reported(monkeypatch, caplog):
+    """A 429 and a 404 each leave a complex out and are listed in a warning."""
+    responses = {
+        "search/*": (200, {
+            "size": 3, "totalNumberOfResults": 3,
+            "elements": [{"complexAC": "CPX-1"}, {"complexAC": "CPX-429"},
+                         {"complexAC": "CPX-404"}],
+        }),
+        "complex/CPX-1": (200, {"complexAc": "CPX-1", "participants": [
+            _part("P1", 1)]}),
+        "complex/CPX-429": (429, {}),
+        "complex/CPX-404": (404, {}),
+    }
+    _install_fake_session(monkeypatch, responses)
+    with caplog.at_level(logging.WARNING):
+        result = get_complex_data(9606)
+    assert [r.complex_id for r in result] == ["CPX-1"]
+    msg = " ".join(r.getMessage() for r in caplog.records)
+    assert "2 of 3" in msg and "CPX-429" in msg and "CPX-404" in msg
+
+
+def test_rate_limit_status_is_retried():
+    from geckopy.databases import complex_portal_download as mod
+    adapter = mod._make_session().get_adapter("https://www.ebi.ac.uk/")
+    assert 429 in adapter.max_retries.status_forcelist
+
+
+def test_json_key_is_species(monkeypatch, tmp_path):
+    """The file has the key ``species``, which is read back."""
+    import json
+    responses = {
+        "search/*": (200, {"size": 1, "totalNumberOfResults": 1,
+                           "elements": [{"complexAC": "CPX-1"}]}),
+        "complex/CPX-1": (200, {"complexAc": "CPX-1", "species": "Homo sapiens",
+                                "participants": [_part("P1", 1)]}),
+    }
+    _install_fake_session(monkeypatch, responses)
+    out = tmp_path / "ComplexPortal.json"
+    get_complex_data(9606, write_to=out)
+    assert json.loads(out.read_text())[0]["species"] == "Homo sapiens"
+    assert load_complex_portal_json(out)[0].species == "Homo sapiens"

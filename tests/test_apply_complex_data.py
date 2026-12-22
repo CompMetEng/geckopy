@@ -105,6 +105,18 @@ def test_accepts_preloaded_complex_data():
     assert _stoich(ec_model, "R2_EXP_1", "P2") == 4.0
 
 
+def test_a_subunit_without_stoichiometry_counts_as_one():
+    # P1-1 has no stated stoichiometry (0) and counts as 1; with 2 of P1-2, P1 has 3.
+    ec_model = _ectestgem_ec_model()
+    data = [ComplexPortalEntry(
+        complex_id="R2Compl", name="R2 complex", species="testus", gene_names=["G1", "G1", "G2"],
+        protein_ids=["P1-1", "P1-2", "P2"], stoichiometry=[0, 2, 4],
+    )]
+    apply_complex_data(ec_model, complex_data=data, apply=False)
+    assert _stoich(ec_model, "R2_EXP_1", "P1") == 3.0
+    assert _stoich(ec_model, "R2_EXP_1", "P2") == 4.0
+
+
 def test_empty_complex_data_is_noop(caplog):
     ec_model = _ectestgem_ec_model()
     with caplog.at_level(logging.INFO):
@@ -318,3 +330,63 @@ def test_partial_zero_stoichiometry_counts_the_subunit_as_one():
     apply_complex_data(ec_model, complex_data=data, apply=False)
     assert _stoich(ec_model, "R2_EXP_1", "P1") == 2.0
     assert _stoich(ec_model, "R2_EXP_1", "P2") == 1.0
+
+
+def _model_with_enzymes(enzymes, row):
+    """EcModel with one reaction whose enzyme row is ``row``."""
+    import tempfile
+    import numpy as np
+    from scipy import sparse
+    from geckopy.ec_model.ec_data import EcData
+
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "model_adapter.toml").write_text(
+        'conv_gem = "dummy.xml"\norg_name = "test"\n'
+    )
+    m = EcModel("t", adapter=ModelAdapter.from_folder(tmp))
+    n = len(enzymes)
+    m.ec = EcData(
+        rxns=["R2"], kcat=np.full(1, np.nan), source=[""], notes=[""],
+        eccodes=[""], genes=[f"G{i}" for i in range(n)], enzymes=enzymes,
+        mw=np.zeros(n), sequence=[""] * n, concs=np.full(n, np.nan),
+        rxn_enz_mat=sparse.csr_matrix(np.array([row], dtype=float)),
+    )
+    return m
+
+
+def test_isoform_and_chain_suffixes_are_matched_on_the_accession():
+    """Complex P12345-PRO_0000000001 x 1, Q9Y6K1-2 x 2: both ids match the
+    accessions of the model, so the row [1 1] becomes [1 2]."""
+    m = _model_with_enzymes(["P12345", "Q9Y6K1"], [1, 1])
+    apply_complex_data(m, apply=False, complex_data=[ComplexPortalEntry(
+        "C1", "c", "s", ["G0", "G1"],
+        ["P12345-PRO_0000000001", "Q9Y6K1-2"], [1, 2])])
+    assert m.ec.rxn_enz_mat.toarray().tolist() == [[1.0, 2.0]]
+
+
+def test_isoforms_of_one_accession_add_their_stoichiometries():
+    """P12345-1 x 2 and P12345-2 x 1 are 3 subunits of P12345; Q9Y6K1 stays 1."""
+    m = _model_with_enzymes(["P12345", "Q9Y6K1"], [1, 1])
+    apply_complex_data(m, apply=False, complex_data=[ComplexPortalEntry(
+        "C1", "c", "s", ["G0", "G0", "G1"], ["P12345-1", "P12345-2", "Q9Y6K1"], [2, 1, 1])])
+    assert m.ec.rxn_enz_mat.toarray().tolist() == [[3.0, 1.0]]
+
+
+def test_chains_of_one_accession_count_once():
+    """P12345-PRO_0000000001 x 2 and P12345-PRO_0000000002 x 1 are cut from the
+    same protein, which has stoichiometry 2; Q9Y6K1 stays 1."""
+    m = _model_with_enzymes(["P12345", "Q9Y6K1"], [1, 1])
+    apply_complex_data(m, apply=False, complex_data=[ComplexPortalEntry(
+        "C1", "c", "s", ["G0", "G0", "G1"],
+        ["P12345-PRO_0000000001", "P12345-PRO_0000000002", "Q9Y6K1"],
+        [2, 1, 1])])
+    assert m.ec.rxn_enz_mat.toarray().tolist() == [[2.0, 1.0]]
+
+
+def test_other_identifiers_are_not_stripped():
+    """CPX-123 (a sub-complex id) is not an accession: the id stays and
+    matches the enzyme CPX-123, so the row [1 1] becomes [2 2]."""
+    m = _model_with_enzymes(["CPX-123", "Q9Y6K1"], [1, 1])
+    apply_complex_data(m, apply=False, complex_data=[ComplexPortalEntry(
+        "C1", "c", "s", ["a", "b"], ["CPX-123", "Q9Y6K1"], [2, 2])])
+    assert m.ec.rxn_enz_mat.toarray().tolist() == [[2.0, 2.0]]

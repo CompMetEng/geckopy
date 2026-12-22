@@ -38,9 +38,11 @@ def copy_ec_to_gem(model: "EcModel", *, overwrite: bool = False) -> None:
     prefix when the model is in gecko-light mode), the corresponding
     cobra.Reaction's ``annotation['ec-code']`` is written as a list
     of EC tokens split from the ``;``-joined ``ec.eccodes[i]``
-    string. Empty ``ec.eccodes`` entries are skipped: they neither
-    create new annotations nor clobber existing ones, even with
-    ``overwrite=True``.
+    string. A light ecModel has one ``ec.rxns`` row per isozyme of a
+    reaction; the EC numbers of those rows are joined, without
+    duplicates, in the order of the rows. Empty ``ec.eccodes`` entries
+    are skipped: they neither create new annotations nor clobber
+    existing ones, even with ``overwrite=True``.
 
     With ``overwrite=False`` (default) only reactions whose current
     ``ec-code`` annotation is missing or empty (``""``, ``[]``,
@@ -67,13 +69,18 @@ def copy_ec_to_gem(model: "EcModel", *, overwrite: bool = False) -> None:
 
     rxn_ids_in_model = {r.id for r in model.reactions}
 
+    codes: dict[str, list[str]] = {}
     for ec_rxn_id, eccode_str in zip(model.ec.rxns, model.ec.eccodes):
         if not eccode_str:
             continue
         rxn_id = ec_rxn_id[4:] if model.ec.gecko_light else ec_rxn_id
         if rxn_id not in rxn_ids_in_model:
             continue
+        tokens = codes.setdefault(rxn_id, [])
+        tokens.extend(t for t in eccode_str.split(";") if t not in tokens)
+
+    for rxn_id, tokens in codes.items():
         rxn = model.reactions.get_by_id(rxn_id)
         if not overwrite and _is_populated(rxn.annotation.get("ec-code")):
             continue
-        rxn.annotation["ec-code"] = eccode_str.split(";")
+        rxn.annotation["ec-code"] = tokens

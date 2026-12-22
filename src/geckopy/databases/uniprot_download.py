@@ -70,7 +70,8 @@ def download_uniprot(
     Raises
     ------
     RuntimeError
-        If the UniProt request fails after retries.
+        If the UniProt request fails after retries, or the response has no
+        protein line (only a header or nothing); no file is written then.
     """
     out_path = Path(out_path)
     sess = session or requests.Session()
@@ -94,9 +95,10 @@ def download_uniprot(
     }
 
     text = _fetch(sess, _STREAM_URL, params)
-    if not text.strip():
+    if len([ln for ln in text.splitlines() if ln.strip()]) < 2:
         raise RuntimeError(
-            f"UniProt returned empty response for query {query!r}. "
+            f"UniProt returned an empty response (no protein) for query "
+            f"{query!r}. "
             f"Verify the {id_type} value and the gene_id_field."
         )
 

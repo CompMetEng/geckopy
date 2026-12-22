@@ -310,3 +310,25 @@ def test_read_quoted_tsv_skips_header_lines():
     from geckopy.databases.uniprot_loader import read_quoted_tsv
 
     assert read_quoted_tsv(f"a{T}b\r\nx{T}y\n", 2, header_lines=1) == [["x", "y"]]
+
+
+def test_mass_with_thousands_separator_is_read(tmp_path):
+    """41,582 is 41582 Da, as str2double reads it."""
+    p = tmp_path / "uniprot.tsv"
+    p.write_text(
+        "Entry\tGene Names\tEC number\tMass\tSequence\n"
+        "P1\tG1\t1.1.1.1\t41,582\tMKV\n"
+    )
+    assert load_uniprot_tsv(p, auto_download=False).mw[0] == 41582.0
+
+
+def test_non_numeric_mass_is_nan_with_a_warning(tmp_path, caplog):
+    p = tmp_path / "uniprot.tsv"
+    p.write_text(
+        "Entry\tGene Names\tEC number\tMass\tSequence\n"
+        "P1\tG1\t1.1.1.1\tabc\tMKV\n"
+    )
+    with caplog.at_level("WARNING"):
+        mw = load_uniprot_tsv(p, auto_download=False).mw[0]
+    assert np.isnan(mw)
+    assert "P1" in caplog.text

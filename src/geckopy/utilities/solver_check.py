@@ -1,8 +1,8 @@
 """Solver selection for ecModel analysis.
 
-Genome-scale LPs of an ecModel need a solver such as Gurobi. :func:`prefer_gurobi` makes Gurobi
-the default solver of cobra when it is available, and :func:`warn_on_glpk` makes a function
-warn when the model it receives is on GLPK.
+Genome-scale LPs of an ecModel need a solver such as Gurobi or HiGHS. :func:`prefer_gurobi`
+selects the default solver of cobra, and :func:`warn_on_glpk` makes a function warn when the
+model it receives is on GLPK.
 
 The environment variable ``GECKOPY_SOLVER`` names a solver (for example ``glpk``) that is used
 as the default and does not give the warning.
@@ -15,6 +15,7 @@ import warnings
 from typing import Any, Callable, TypeVar
 
 import cobra
+from raven_toolbox.utils import solver as raven_solver
 
 __all__ = ["prefer_gurobi", "warn_on_glpk", "solver_name"]
 
@@ -30,9 +31,15 @@ def solver_name(model: Any) -> str:
 
 
 def prefer_gurobi() -> None:
-    """Set the default solver of cobra to the one in ``GECKOPY_SOLVER``, otherwise to Gurobi
-    when it is available. A default that cannot be set is left unchanged."""
-    wanted = os.environ.get(_ENV, "").strip().lower() or "gurobi"
+    """Set the default solver of cobra to the one in ``GECKOPY_SOLVER``, otherwise to the
+    default of raven-toolbox: Gurobi when it has a licence for genome-scale models, and HiGHS
+    if not. A raven-toolbox without ``set_default_solver`` gives Gurobi when it is installed.
+    A default that cannot be set is left unchanged."""
+    named = os.environ.get(_ENV, "").strip().lower()
+    if hasattr(raven_solver, "set_default_solver"):
+        raven_solver.set_default_solver(named or None)
+        return
+    wanted = named or "gurobi"
     config = cobra.Configuration()
     if str(config.solver).lower().split(".")[-1].replace("_interface", "") == wanted:
         return
@@ -54,8 +61,8 @@ def warn_on_glpk(function: F) -> F:
             if "glpk" in solver_name(model):
                 warnings.warn(
                     f"{function.__name__} runs on the GLPK solver, which can fail or give wrong results on "
-                    "genome-scale models. Set model.solver = 'gurobi', or set the environment variable "
-                    f"{_ENV}=glpk to use GLPK without this warning.",
+                    "genome-scale models. Load the model with the default solver (Gurobi or HiGHS), or set the "
+                    f"environment variable {_ENV}=glpk to use GLPK without this warning.",
                     stacklevel=2,
                 )
         return function(*args, **kwargs)

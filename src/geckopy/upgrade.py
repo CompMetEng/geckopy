@@ -25,6 +25,7 @@ import pandas as pd
 
 from .ec_model.constants import POOL_EXCHANGE_ID, POOL_ID
 from .ec_model.pipeline.apply_kcat import apply_kcat_constraints
+from .ec_model.shared_enzymes import merge_shared_enzymes
 from .gather_kcats.kcat_source_format import format_kcat_source, parse_kcat_source
 
 if TYPE_CHECKING:
@@ -133,7 +134,8 @@ def convert_custom_kcats(
 
 
 def upgrade_ec_model(model: "EcModel") -> list[str]:
-    """Turn the protein usage and pool reactions of a GECKO 3 ecModel forward.
+    """Turn the protein usage and pool reactions of a GECKO 3 ecModel forward,
+    and merge the repeated accessions of ``ec.enzymes``.
 
     GECKO 3 defined ``usage_prot_<id>`` (``prot_<id> -> prot_pool``) and
     ``prot_pool_exchange`` (``prot_pool ->``) in the reverse direction, used
@@ -143,11 +145,16 @@ def upgrade_ec_model(model: "EcModel") -> list[str]:
     :func:`~geckopy.load_ec_model` already does this for the files it
     reads; this is for models from other sources, such as SBML.
 
+    An accession that several genes share is one enzyme
+    (:func:`~geckopy.merge_shared_enzymes`); this function merges the
+    repeated ones.
+
     Returns
     -------
     list of str
         The reactions that were turned.
     """
+    merge_shared_enzymes(model)
     if POOL_ID not in model.metabolites:
         return []
     pool = model.metabolites.get_by_id(POOL_ID)

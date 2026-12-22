@@ -488,6 +488,8 @@ def test_light_tutorial_model_loses_only_the_empty_enzymes_entries(tmp_path):
     no entries for its reactions without enzymes. Loaded and saved again, the
     file has no `enzymes` entry for them and the ec data is unchanged."""
     loaded = load_ec_model(_LIGHT_ECMODEL)
+    # P0DUB6 (3 genes) and P12532 (2 genes) are one enzyme each.
+    assert len(loaded.ec.enzymes) == 2419
     n_zero = int((loaded.ec.rxn_enz_mat.getnnz(axis=1) == 0).sum())
     assert n_zero == 52
     path = save_ec_model(loaded, tmp_path / "out.yml", adapter=None)

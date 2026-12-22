@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Optional, Union
 from raven_toolbox.io import write_yaml_model
 
 from ..ec_model.ec_model import EcModel
+from ..ec_model.shared_enzymes import merge_shared_enzymes
 
 if TYPE_CHECKING:
     from ..adapter import ModelAdapter
@@ -60,7 +61,10 @@ def save_ec_model(
         The ecModel to save. Must have a populated ``model.ec`` (both
         ``ec.rxns`` and ``ec.enzymes`` non-empty). Empty ecModels are
         rejected because they're almost always a bug — you probably
-        forgot to run ``make_ec_model`` first.
+        forgot to run ``make_ec_model`` first. An accession that occurs
+        more than once in ``model.ec.enzymes`` is merged into one enzyme
+        in ``model`` before it is written
+        (:func:`~geckopy.merge_shared_enzymes`).
     filename
         Destination path. If ``None``, defaults to ``ecModel.yml``. A
         name without an extension gets ``.yml`` appended.
@@ -90,6 +94,10 @@ def save_ec_model(
             "model.ec is empty (zero rxns or zero enzymes); save_ec_model "
             "requires a populated ecModel. Run `make_ec_model` first."
         )
+
+    # One enzyme per accession is the form the file has: a model with
+    # repeated accessions is merged, in place, before it is written.
+    merge_shared_enzymes(model)
 
     resolved_adapter = adapter if adapter is not None else getattr(
         model, "adapter", None,

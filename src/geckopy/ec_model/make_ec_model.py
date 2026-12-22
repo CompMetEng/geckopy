@@ -197,6 +197,14 @@ def make_ec_model(
         stages on inconsistencies (e.g. genes referenced in GPRs that
         don't exist in the model).
 
+    Each UniProt accession is one enzyme in ``ec.enzymes``. When several
+    model genes have the same accession, ``ec.genes`` holds their ids sorted
+    and joined with ``;`` (``G1;G2``), ``ec.rxn_enz_mat`` holds the number of
+    copies (2 for ``G1 and G2``) and the rule of ``usage_prot_<accession>``
+    is ``G1 or G2``. The molecular weight and the sequence of such an enzyme
+    are those of the entry from UniProt before an entry from KEGG, then
+    those of the first gene.
+
     Genes referenced in the model's GPRs but not found in UniProt are
     left enzyme-unconstrained: they are reported as a single warning
     summary, and each affected reaction is annotated via

@@ -29,6 +29,7 @@ from ..constants import (
     PROTEIN_USAGE_SUBSYSTEM,
     USAGE_PREFIX,
 )
+from ..shared_enzymes import split_genes
 
 
 # --------------------------------------------------------------------------- #
@@ -169,10 +170,12 @@ def add_protein_usage_reactions(model: "EcModel") -> list[str]:
     with bounds ``(0, 1000)``; positive flux represents enzyme
     production.
 
-    The GPR of each usage reaction is set to the single gene whose
-    enzyme is the produced pseudometabolite, so that
-    ``model.genes`` retains that gene even if no metabolic reaction
-    references it anymore after upstream filtering.
+    The GPR of each usage reaction is set to ``G1 or G2`` over the model
+    genes of the enzyme (the entry of ``ec.genes``, a single gene id for
+    most enzymes), in the order of ``ec.genes``, so that ``model.genes``
+    retains those genes even if no metabolic reaction references them
+    anymore after upstream filtering, and the reaction stays open while
+    one of the genes remains.
 
     Parameters
     ----------
@@ -188,17 +191,13 @@ def add_protein_usage_reactions(model: "EcModel") -> list[str]:
 
     existing_rxn_ids = {r.id for r in model.reactions}
     new_rxns: list[cobra.Reaction] = []
-    for enzyme, gene in sorted(
+    for enzyme, genes in sorted(
         set(zip(model.ec.enzymes, model.ec.genes))
     ):
         rxn_id = f"{USAGE_PREFIX}{enzyme}"
-        # `existing_rxn_ids` also absorbs ids queued this call, so an enzyme
-        # shared by two genes (duplicate accession) yields a single usage
-        # reaction rather than a duplicate-id crash in add_reactions.
         if rxn_id in existing_rxn_ids:
             continue  # idempotent
 
-        existing_rxn_ids.add(rxn_id)
         met_id = f"{PROT_PREFIX}{enzyme}"
         prot_met = model.metabolites.get_by_id(met_id)
 
@@ -206,7 +205,7 @@ def add_protein_usage_reactions(model: "EcModel") -> list[str]:
         rxn.lower_bound = 0.0
         rxn.upper_bound = 1000.0
         rxn.add_metabolites({pool_met: -1.0, prot_met: 1.0})
-        rxn.gene_reaction_rule = gene
+        rxn.gene_reaction_rule = " or ".join(split_genes(genes))
         rxn.subsystem = PROTEIN_USAGE_SUBSYSTEM
         new_rxns.append(rxn)
 

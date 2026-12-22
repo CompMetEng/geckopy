@@ -206,9 +206,8 @@ def _apply_kcat_constraints(
                 continue
             coef = -subunits * mw / (kcat * 3600.0)
             met = model.metabolites.get_by_id(enz_idx_to_met_id[enz_idx])
-            # Two enzyme rows can map to the same prot_<accession> metabolite
-            # (distinct genes sharing one UniProt entry). Sum their demands
-            # instead of letting the later one overwrite the earlier.
+            # Two entries can have one prot_<accession> metabolite (a model that
+            # merge_shared_enzymes has not merged): their demands are added.
             updates[met] = updates.get(met, 0.0) + coef
 
         if updates:

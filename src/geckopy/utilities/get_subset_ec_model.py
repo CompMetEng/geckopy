@@ -19,6 +19,7 @@ from ..ec_model.constants import (
     USAGE_PREFIX,
     canonicalize_rxn_id,
 )
+from ..ec_model.shared_enzymes import join_genes, light_isozymes, split_genes
 
 if TYPE_CHECKING:
     import cobra
@@ -57,8 +58,12 @@ def get_subset_ec_model(
        reactions the removal blocks go, and the genes leave the rule of
        every reaction that survives (an isozyme remains).
     4. Trim the corresponding columns of
-       ``model.ec.genes/enzymes/mw/sequence/concs/rxn_enz_mat``. An ec row
-       that uses a removed enzyme is dropped in step 7.
+       ``model.ec.genes/enzymes/mw/sequence/concs/rxn_enz_mat``. An enzyme
+       goes when all of its genes (the entry of ``ec.genes``, ``G1;G2`` for
+       an accession that several genes share) go; otherwise its entry keeps
+       the remaining genes, and so does the rule of its usage reaction. An
+       ec row that uses a removed enzyme, or in a gecko-light model whose
+       isozyme needs a removed gene, is dropped in step 7.
     5. Remove reactions whose canonicalised id is not in
        ``small_gem.reactions``, except ``usage_prot_*`` and
        ``prot_pool_exchange`` which are always preserved.
@@ -143,6 +148,16 @@ def get_subset_ec_model(
         big_gene_ids - small_gem_gene_ids - {_STANDARD_GENE}
     )
 
+    # --- 4b. gecko-light: the isozyme rows that need a removed gene ---
+    # The genes of an isozyme are in the rules, which are read before the
+    # removal changes them; the enzymes alone do not show the genes of a shared
+    # accession or a gene without an enzyme.
+    rows_without_gene = np.zeros(len(small.ec.rxns), dtype=bool)
+    if genes_to_remove and small.ec.gecko_light:
+        gene_rxns = {r.id for g in genes_to_remove for r in small.genes.get_by_id(g).reactions}
+        for i, isozyme in light_isozymes(small, gene_rxns).items():
+            rows_without_gene[i] = not genes_to_remove.isdisjoint(isozyme)
+
     # --- 5. Remove the genes, and the reactions they block ---
     # A reaction that survives (an isozyme remains) loses the gene from its
     # rule, so no kept reaction refers to a gene that is no longer in
@@ -153,17 +168,19 @@ def get_subset_ec_model(
     # --- 7. Trim ec per-enzyme fields ---
     # ec rows that use a removed enzyme (an isozyme row of a gecko-light
     # model that lost a subunit) are dropped with the per-reaction trim below.
-    rows_lost = np.zeros(len(small.ec.rxns), dtype=bool)
+    rows_lost = rows_without_gene.copy()
     if genes_to_remove:
         old_enzymes = list(small.ec.enzymes)
-        keep_enz_mask = np.array(
-            [g not in genes_to_remove for g in small.ec.genes], dtype=bool,
-        )
+        remaining = [
+            [g for g in split_genes(entry) if g not in genes_to_remove]
+            for entry in small.ec.genes
+        ]
+        keep_enz_mask = np.array([len(r) > 0 for r in remaining], dtype=bool)
         if small.ec.rxn_enz_mat.shape[1] == keep_enz_mask.size:
             removed_cols = small.ec.rxn_enz_mat.tocsc()[:, ~keep_enz_mask]
-            rows_lost = np.asarray((removed_cols != 0).sum(axis=1)).ravel() > 0
+            rows_lost |= np.asarray((removed_cols != 0).sum(axis=1)).ravel() > 0
         small.ec.genes = [
-            g for g, k in zip(small.ec.genes, keep_enz_mask) if k
+            join_genes(r) for r, k in zip(remaining, keep_enz_mask) if k
         ]
         small.ec.enzymes = [
             e for e, k in zip(small.ec.enzymes, keep_enz_mask) if k
@@ -182,13 +199,7 @@ def get_subset_ec_model(
         # Drop the protein-pool machinery (usage_prot_<X> reaction and
         # prot_<X> metabolite) for accessions no longer used by any kept
         # enzyme row, so the subset contains no orphaned enzyme constraints.
-        # An accession shared by a kept gene (duplicate accession) is
-        # retained.
-        kept_accessions = set(small.ec.enzymes)
-        orphaned = [
-            e for e, k in zip(old_enzymes, keep_enz_mask)
-            if not k and e not in kept_accessions
-        ]
+        orphaned = [e for e, k in zip(old_enzymes, keep_enz_mask) if not k]
         orphan_usage = [
             small.reactions.get_by_id(f"{USAGE_PREFIX}{e}")
             for e in orphaned

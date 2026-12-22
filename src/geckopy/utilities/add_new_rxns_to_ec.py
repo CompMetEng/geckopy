@@ -21,6 +21,13 @@ from ..ec_model.constants import (
 )
 from raven_toolbox.manipulation.expand import gpr_to_dnf
 from ..ec_model.pipeline.protein_pool import _resolve_enzyme_compartment_id
+from ..ec_model.shared_enzymes import (
+    GENE_SEPARATOR,
+    MW_TOLERANCE,
+    gene_columns,
+    join_genes,
+    split_genes,
+)
 
 if TYPE_CHECKING:
     from ..ec_model.ec_model import EcModel
@@ -39,9 +46,12 @@ class NewEnzyme:
         UniProt ID. Used as the `<X>` in `prot_<X>` and
         `usage_prot_<X>`.
     gene
-        Gene ID for `model.genes` and the usage rxn's GPR.
+        Gene ID for `model.genes` and the usage rxn's GPR. It must not
+        contain ``;``.
     mw
-        Molecular weight in Da (g/mol) for `model.ec.mw`.
+        Molecular weight in Da (g/mol) for `model.ec.mw`. For an enzyme
+        that is already in the model it is only compared with the molecular
+        weight of that enzyme.
     """
 
     enzyme: str
@@ -61,8 +71,9 @@ class AddNewRxnsResult:
         after isozyme (``_EXP_<n>``) and reversibility (``_REV``)
         expansion.
     enz_added
-        UniProt IDs of the enzymes actually added (enzymes already
-        present in `model.ec.enzymes` are excluded).
+        UniProt IDs of the enzymes actually added, once each (enzymes
+        already present in `model.ec.enzymes` are excluded; a new gene of
+        one of them joins its enzyme).
     """
 
     rxns_added: list[str] = field(default_factory=list)
@@ -89,7 +100,9 @@ def add_new_rxns_to_ec(
     The combination of both splits gives all four variants when
     applicable (`R_EXP_1`, `R_EXP_2`, `R_REV_EXP_1`, `R_REV_EXP_2`).
 
-    Each new enzyme contributes:
+    Each new enzyme (one per UniProt ID; several new genes with one ID give
+    one enzyme, whose ``ec.genes`` entry is ``G1;G2`` and whose usage
+    reaction has the rule ``G1 or G2``) contributes:
 
     * a `prot_<enzyme>` pseudometabolite in the enzyme compartment,
     * a `usage_prot_<enzyme>` reaction (`prot_pool -> prot_<enzyme>`,
@@ -98,11 +111,18 @@ def add_new_rxns_to_ec(
       `sequence`/`concs`,
     * a new column in `model.ec.rxn_enz_mat`.
 
+    A new gene whose UniProt ID is already in `model.ec.enzymes` joins that
+    enzyme instead: it is added to the ``ec.genes`` entry and to the rule of
+    the usage reaction, with no new column, metabolite or usage reaction. If
+    its ``mw`` differs from the one of the enzyme by more than a relative 1e-3,
+    a warning is logged and the existing one stays.
+
     Each new reaction with a non-empty GPR also gets:
 
     * an entry appended to `model.ec.rxns` (with kcat=0, source=""),
-    * a new row in `rxn_enz_mat` with 1.0 in the columns of every
-      gene in its (single, post-split) AND-clause.
+    * a new row in `rxn_enz_mat` with, in the column of each enzyme, the
+      number of genes of its (single, post-split) AND-clause that belong to
+      the enzyme (1 for one gene, 2 for ``G1 and G2`` of one UniProt ID).
 
     Ported from GECKO MATLAB:
     src/change_model/addNewRxnsToEC.m.
@@ -119,8 +139,8 @@ def add_new_rxns_to_ec(
         equation with cobra's `Reaction.build_reaction_from_string`
         if that's more convenient.
     new_enzymes
-        Enzymes to add (one per UniProt ID). Enzymes already in
-        `model.ec.enzymes` are silently skipped with a warning.
+        Enzymes to add. Genes with one UniProt ID form one enzyme; for a UniProt
+        ID that is already in `model.ec.enzymes` the gene joins that enzyme.
 
     Returns
     -------
@@ -133,8 +153,9 @@ def add_new_rxns_to_ec(
     ValueError
         If a gene referenced in a new rxn's GPR is missing from
         both `model.genes` and `new_enzymes`, or is in `model.genes` but
-        has no enzyme in `model.ec.genes` and is not in `new_enzymes`.
-        Both are raised before the model is changed.
+        has no enzyme in `model.ec.genes` and is not in `new_enzymes`; or
+        if the id of a new gene contains ``;``.
+        All are raised before the model is changed.
     """
     if model.ec.gecko_light:
         raise NotImplementedError(
@@ -146,10 +167,9 @@ def add_new_rxns_to_ec(
         purpose="add_new_rxns_to_ec reads params.enzyme_comp from the adapter",
     )
 
-    new_enzymes = _filter_existing_enzymes(model, new_enzymes)
-    enz_added = [e.enzyme for e in new_enzymes]
-
     _validate_genes_present(model, new_rxns, new_enzymes)
+    new_enzymes, joining = _group_new_enzymes(model, new_enzymes)
+    enz_added = [e.enzyme for e in new_enzymes]
 
     expanded = []
     for rxn in new_rxns:
@@ -183,6 +203,8 @@ def add_new_rxns_to_ec(
     if new_enzymes:
         _add_usage_reactions(model, new_enzymes)
         _extend_ec_per_enzyme_fields(model, new_enzymes)
+    if joining:
+        _join_existing_enzymes(model, joining)
 
     _extend_ec_per_rxn_fields(model, expanded)
 
@@ -196,23 +218,61 @@ def add_new_rxns_to_ec(
 # Helpers
 # --------------------------------------------------------------------------- #
 
-def _filter_existing_enzymes(
+def _group_new_enzymes(
     model: "EcModel", new_enzymes: list[NewEnzyme],
-) -> list[NewEnzyme]:
-    existing = set(model.ec.enzymes)
-    keep: list[NewEnzyme] = []
-    skipped: list[str] = []
+) -> tuple[list[NewEnzyme], dict[str, list[str]]]:
+    """Split ``new_enzymes`` into the enzymes to add and the genes that join
+    enzymes of the model.
+
+    Returns the enzymes to add, one per accession not yet in the model (its
+    ``gene`` is the joined ``G1;G2`` entry and its ``mw`` that of the first
+    gene), and a map from an accession of the model to the new genes that
+    join it. A molecular weight that differs by more than a relative 1e-3 from
+    that of the enzyme it is compared with is reported and not used.
+    """
+    existing = {e: j for j, e in enumerate(model.ec.enzymes)}
+    by_accession: dict[str, list[NewEnzyme]] = {}
     for e in new_enzymes:
-        if e.enzyme in existing:
-            skipped.append(e.enzyme)
+        by_accession.setdefault(e.enzyme, []).append(e)
+
+    to_add: list[NewEnzyme] = []
+    joining: dict[str, list[str]] = {}
+    for accession, group in by_accession.items():
+        if accession in existing:
+            reference = float(model.ec.mw[existing[accession]])
+            joining[accession] = [e.gene for e in group]
         else:
-            keep.append(e)
-    if skipped:
-        logger.warning(
-            "add_new_rxns_to_ec: enzymes %s already in model.ec.enzymes; "
-            "skipping.", skipped,
-        )
-    return keep
+            reference = float(group[0].mw)
+            to_add.append(NewEnzyme(
+                enzyme=accession,
+                gene=join_genes(e.gene for e in group),
+                mw=reference,
+            ))
+        for e in group[(0 if accession in existing else 1):]:
+            if abs(float(e.mw) - reference) > MW_TOLERANCE * abs(reference):
+                logger.warning(
+                    "add_new_rxns_to_ec: the molecular weight %g of gene %s differs from "
+                    "the %g of its enzyme %s; %g is kept.",
+                    e.mw, e.gene, reference, accession, reference,
+                )
+    return to_add, joining
+
+
+def _join_existing_enzymes(
+    model: "EcModel", joining: dict[str, list[str]],
+) -> None:
+    """Add genes to the ``ec.genes`` entry and the usage rule of enzymes of
+    the model."""
+    genes = list(model.ec.genes)
+    for accession, new_genes in joining.items():
+        j = model.ec.enzymes.index(accession)
+        genes[j] = join_genes(split_genes(genes[j]) + new_genes)
+        usage_id = f"{USAGE_PREFIX}{accession}"
+        if model.reactions.has_id(usage_id):
+            model.reactions.get_by_id(usage_id).gene_reaction_rule = " or ".join(
+                split_genes(genes[j])
+            )
+    model.ec.genes = genes
 
 
 def _validate_genes_present(
@@ -221,10 +281,16 @@ def _validate_genes_present(
     new_enzymes: list[NewEnzyme],
 ) -> None:
     """Every gene in any new_rxn's GPR must already be in
-    `model.genes` or about to be added via `new_enzymes`."""
+    `model.genes` or about to be added via `new_enzymes`, and have an enzyme."""
+    with_separator = sorted(e.gene for e in new_enzymes if GENE_SEPARATOR in e.gene)
+    if with_separator:
+        raise ValueError(
+            f"Gene ids of new_enzymes cannot contain {GENE_SEPARATOR!r}: "
+            f"{with_separator[:5]}"
+        )
     new_genes = {e.gene for e in new_enzymes}
     available = {g.id for g in model.genes} | new_genes
-    with_enzyme = set(model.ec.genes) | new_genes
+    with_enzyme = set(gene_columns(model.ec)) | new_genes
     missing: set[str] = set()
     no_enzyme: set[str] = set()
     for rxn in new_rxns:
@@ -367,7 +433,7 @@ def _add_usage_reactions(
         rxn.lower_bound = 0.0
         rxn.upper_bound = 1000.0
         rxn.add_metabolites({pool: -1.0, prot_met: 1.0})
-        rxn.gene_reaction_rule = e.gene
+        rxn.gene_reaction_rule = " or ".join(split_genes(e.gene))
         new_rxns.append(rxn)
     if new_rxns:
         model.add_reactions(new_rxns)
@@ -382,7 +448,7 @@ def _extend_ec_per_enzyme_fields(
     n_new_enz = len(new_enzymes)
 
     model.ec.enzymes = list(model.ec.enzymes) + [e.enzyme for e in new_enzymes]
-    model.ec.genes = list(model.ec.genes) + [e.gene for e in new_enzymes]
+    model.ec.genes = list(model.ec.genes) + [e.gene for e in new_enzymes]  # the joined entries
     model.ec.mw = np.concatenate(
         [model.ec.mw, np.array([e.mw for e in new_enzymes], dtype=float)]
     )
@@ -409,7 +475,7 @@ def _extend_ec_per_rxn_fields(
     n_new = len(rxns_with_gpr)
     n_enz = model.ec.n_enzymes
 
-    enz_index = {e: i for i, e in enumerate(model.ec.genes)}
+    enz_index = gene_columns(model.ec)
 
     new_row_block = sparse.lil_matrix((n_new, n_enz), dtype=float)
     for i, rxn in enumerate(rxns_with_gpr):
@@ -417,7 +483,7 @@ def _extend_ec_per_rxn_fields(
         for g in rxn.genes:
             j = enz_index.get(g.id)
             if j is not None:
-                new_row_block[i, j] = 1.0
+                new_row_block[i, j] += 1.0
 
     model.ec.rxn_enz_mat = sparse.vstack(
         [model.ec.rxn_enz_mat, new_row_block.tocsr()], format="csr",

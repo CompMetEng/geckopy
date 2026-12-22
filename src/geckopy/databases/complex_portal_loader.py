@@ -37,8 +37,9 @@ def load_complex_portal_json(path: str | Path) -> list[ComplexPortalEntry]:
     path
         Path to a ComplexPortal.json file. The file is expected to be
         a JSON array of complex objects with these fields:
-        ``complexID``, ``name``, ``specie``, ``geneName``, ``protID``,
-        ``stochiometry``.
+        ``complexID``, ``name``, ``species``, ``geneName``, ``protID``,
+        ``stochiometry``. The key ``specie`` is read when ``species`` is
+        absent.
 
     Returns
     -------
@@ -80,7 +81,7 @@ def load_complex_portal_json(path: str | Path) -> list[ComplexPortalEntry]:
             entries.append(ComplexPortalEntry(
                 complex_id=item["complexID"],
                 name=item.get("name", ""),
-                species=item.get("specie", ""),
+                species=item.get("species", item.get("specie", "")),
                 gene_names=_as_list(item.get("geneName", [])),
                 protein_ids=_as_list(item.get("protID", [])),
                 stoichiometry=[

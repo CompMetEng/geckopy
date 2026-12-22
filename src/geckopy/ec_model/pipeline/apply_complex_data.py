@@ -5,6 +5,7 @@ Ported from GECKO MATLAB: src/change_model/applyComplexData.m.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -19,6 +20,13 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+# An identifier followed by an isoform (-2) or a chain (-PRO_0000033763)
+# suffix; the first group is a UniProt accession.
+_ISOFORM_OR_CHAIN = re.compile(r"^(.+)-(?:PRO_[0-9]+|[0-9]+)$")
+_UNIPROT_ACCESSION = re.compile(
+    r"^(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})$"
+)
 
 
 def apply_complex_data(
@@ -36,7 +44,14 @@ def apply_complex_data(
 
     Exact match
         The model's enzyme set equals a complex's protein list, with no
-        extras on either side. Apply the complex's stoichiometry.
+        extras on either side. Apply the complex's stoichiometry. A
+        complex participant given as an isoform or chain of a UniProt
+        accession or of an enzyme of the model (``P12345-2``,
+        ``P12345-PRO_0000033763``) is matched on the accession;
+        participants with the same accession are one protein with their
+        stoichiometries added. Different chains of one accession are cut from
+        the same protein, so they count with the highest of their
+        stoichiometries. Other identifiers are matched as given.
 
     Proposed
         Superset: every model enzyme is in a complex that lists additional
@@ -100,16 +115,29 @@ def apply_complex_data(
     complex_proteins: list[set[str]] = []
     complex_stoich: list[dict[str, float]] = []
     for entry in complex_data:
-        stoich = list(entry.stoichiometry)
-        # MATLAB convention: all-zero stoichiometry -> all ones.
-        if stoich and all(s == 0 for s in stoich):
-            stoich = [1] * len(stoich)
+        # A subunit without a stated stoichiometry (0) counts as one subunit
+        stoich = [s or 1 for s in entry.stoichiometry]
         # Pad/truncate to align with protein_ids.
         if len(stoich) < len(entry.protein_ids):
             stoich = stoich + [1] * (len(entry.protein_ids) - len(stoich))
-        prots = list(entry.protein_ids)
-        complex_proteins.append(set(prots))
-        complex_stoich.append({p: float(s) for p, s in zip(prots, stoich)})
+        summed: dict[str, float] = {}
+        chains: dict[str, dict[str, float]] = {}
+        for p, s in zip(entry.protein_ids, stoich):
+            m = _ISOFORM_OR_CHAIN.match(p)
+            if m and (
+                _UNIPROT_ACCESSION.match(m.group(1))
+                or m.group(1) in enzyme_index
+            ):
+                chain, p = p, m.group(1)
+                if "-PRO_" in chain:
+                    of_protein = chains.setdefault(p, {})
+                    of_protein[chain] = of_protein.get(chain, 0.0) + float(s)
+                    continue
+            summed[p] = summed.get(p, 0.0) + float(s)
+        for p, of_protein in chains.items():
+            summed[p] = summed.get(p, 0.0) + max(of_protein.values())
+        complex_proteins.append(set(summed))
+        complex_stoich.append(summed)
 
     # For each protein in any complex, list which complexes mention it.
     # Used to find candidate complexes for a reaction quickly.
@@ -173,7 +201,7 @@ def apply_complex_data(
             for prot_id, s in stoich.items():
                 j = enzyme_index.get(prot_id)
                 if j is not None:
-                    rxn_enz_lil[ri, j] = s if s != 0 else 1.0
+                    rxn_enz_lil[ri, j] = s
             n_found += 1
             continue
 

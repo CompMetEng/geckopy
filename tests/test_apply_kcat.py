@@ -417,3 +417,42 @@ def test_model_is_still_valid_cobra_model_after_apply():
     # Just verify it optimizes without error; optimum may be 0.
     sol = ec_model.optimize()
     assert sol.status in ("optimal", "infeasible")
+
+
+# --------------------------------------------------------------------------- #
+# Enzyme without molecular weight
+# --------------------------------------------------------------------------- #
+
+def test_enzyme_without_mw_is_left_out_of_the_cost_full():
+    """In a reaction with several enzymes, the enzyme with a NaN molecular
+    weight gets no coefficient and the others keep -s * MW / (10 * 3600)."""
+    import numpy as np
+    ec = _ectestgem_ec_model()
+    mat = ec.ec.rxn_enz_mat.tocsr()
+    i = next(r for r in range(mat.shape[0]) if mat.getrow(r).nnz > 1)
+    cols = list(mat.getrow(i).indices)
+    ec.ec.kcat[i] = 10.0
+    ec.ec.mw[cols[0]] = np.nan
+    with pytest.warns(UserWarning, match="no molecular weight"):
+        apply_kcat_constraints(ec, update_rxns=[ec.ec.rxns[i]])
+    rxn = ec.reactions.get_by_id(ec.ec.rxns[i])
+    assert _get_s_coef(rxn, f"prot_{ec.ec.enzymes[cols[0]]}") == 0.0
+    for c in cols[1:]:
+        expected = -mat[i, c] * ec.ec.mw[c] / (10.0 * 3600.0)
+        assert _get_s_coef(rxn, f"prot_{ec.ec.enzymes[c]}") == pytest.approx(
+            expected, rel=1e-12)
+
+
+def test_light_enzyme_without_mw_is_left_out_of_the_cost():
+    """R2 isozyme 001_R2 is G1 and G2. With the MW of G1 NaN and kcat 50 for
+    that isozyme only, the cost is -MW(G2) / (50 * 3600)."""
+    import numpy as np
+    ec = _ectestgem_light_model()
+    ec.ec.kcat[ec.ec.rxns.index("001_R2")] = 50.0
+    ec.ec.mw[ec.ec.genes.index("G1")] = np.nan
+    with pytest.warns(UserWarning, match="no molecular weight"):
+        apply_kcat_constraints(ec)
+    expected = -float(ec.ec.mw[ec.ec.genes.index("G2")]) / (50.0 * 3600.0)
+    assert _get_s_coef(
+        ec.reactions.get_by_id("R2"), "prot_pool",
+    ) == pytest.approx(expected, rel=1e-12)

@@ -19,6 +19,14 @@
 * Document `NewEnzyme.mw` as Da (g/mol) (was: g/mmol).
 * Take the default solver of raven-toolbox when geckopy is imported: Gurobi with a licence for genome-scale models, otherwise HiGHS (was: Gurobi whenever `gurobipy` is installed, also with its size-limited licence). `GECKOPY_SOLVER` still selects another solver.
 * Run the tests on the solver that `GECKOPY_SOLVER` names (was: always Gurobi when it is installed), and with raven-toolbox `develop` as GitHub Actions.
+* Sum the stoichiometries of a protein that occurs in two sub-complexes of a complex of complexes in `get_complex_data` (was: the first stoichiometry was counted twice, and the extra amount could land on another protein).
+* List the complexes whose detail request failed (404, 429 or a connection error) in one warning of `get_complex_data`, and retry status 429 (was: such complexes were left out without a message).
+* Write the key `species` in the `ComplexPortal.json` of `get_complex_data` and read it in `load_complex_portal_json`, also from `specie` (was: `specie` was written and only `specie` was read).
+* Leave an enzyme with a NaN molecular weight out of the cost of its reactions in `apply_kcat_constraints`, with a warning (was: a full model got NaN coefficients; a light model skipped every isozyme that holds the enzyme).
+* Match isoform and chain identifiers of Complex Portal (`P12345-2`, `P12345-PRO_0000033763`) on the accession in `apply_complex_data`, and add the stoichiometries of subunits with the same accession; different chains of one accession count with the highest of their stoichiometries (was: such complexes never matched; the last of several equal identifiers was used).
+* Join the EC numbers of the isozyme rows of a light reaction in `copy_ec_to_gem` (was: the first row with `overwrite=False`, the last with `overwrite=True`).
+* Raise an error in `download_uniprot` and write no file when the response has only the header line (was: a header-only file that later runs reused).
+* Read a UniProt mass with a thousands separator (`41,582`) in `load_uniprot_tsv`, and log a warning for a mass that is not a number (was: NaN without a message).
 
 ## 4.0.0b3 (2026-11-23)
 

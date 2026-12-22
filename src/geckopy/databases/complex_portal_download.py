@@ -77,7 +77,8 @@ def get_complex_data(
     Raises
     ------
     requests.HTTPError
-        If the API returns an unrecoverable error.
+        If the search request fails. Complexes whose detail request fails
+        are left out and listed in one warning.
     """
     if taxonomic_id is None:
         logger.warning(
@@ -141,14 +142,22 @@ def get_complex_data(
 
     # Step 2: fetch details for each complex.
     raw_complexes: list[dict] = []
+    failed: list[str] = []
     for cid in complex_ids:
         try:
             detail = _fetch_complex_detail(session, cid)
-        except requests.HTTPError as e:
-            logger.warning("Cannot retrieve %s: %s", cid, e)
-            continue
-        if detail is not None:
+        except requests.RequestException as e:
+            logger.debug("Cannot retrieve %s: %s", cid, e)
+            detail = None
+        if detail is None:
+            failed.append(cid)
+        else:
             raw_complexes.append(detail)
+    if failed:
+        logger.warning(
+            "Could not retrieve %d of %d complexes, which are left out: %s",
+            len(failed), len(complex_ids), ", ".join(failed),
+        )
 
     # Step 3: post-process (expand sub-complexes, build the structured form).
     structured = _post_process(raw_complexes)
@@ -180,7 +189,7 @@ def _make_session() -> requests.Session:
     retry = Retry(
         total=_NUM_RETRIES,
         backoff_factor=0.5,
-        status_forcelist=(500, 502, 503, 504),
+        status_forcelist=(429, 500, 502, 503, 504),
         allowed_methods=("GET",),
     )
     adapter = HTTPAdapter(max_retries=retry)
@@ -192,15 +201,16 @@ def _make_session() -> requests.Session:
 def _fetch_complex_detail(
     session: requests.Session, complex_id: str,
 ) -> Optional[dict]:
-    """Fetch one complex's detailed record. Returns None on 404."""
+    """Fetch one complex's detailed record.
+
+    Returns None on 404; any other failure raises a
+    ``requests.RequestException``.
+    """
     url = _DETAIL_URL + complex_id
-    try:
-        response = session.get(url, timeout=_TIMEOUT_SECONDS)
-        if response.status_code == 404:
-            return None
-        response.raise_for_status()
-    except requests.HTTPError:
+    response = session.get(url, timeout=_TIMEOUT_SECONDS)
+    if response.status_code == 404:
         return None
+    response.raise_for_status()
 
     payload = response.json()
     return _parse_complex_detail(payload)
@@ -313,21 +323,17 @@ def _post_process(rows: list[dict]) -> list[dict]:
                 merged_stoichs.append(s * multiplier)
 
         # Deduplicate by protein ID, summing stoichiometries.
-        seen: dict[str, tuple[int, str]] = {}
+        seen: dict[str, str] = {}
+        accum: dict[str, int] = {}
         for g, p, s in zip(merged_genes, merged_prots, merged_stoichs):
-            if p in seen:
-                idx, _ = seen[p]
-                merged_stoichs[idx] += s
-            else:
-                seen[p] = (len(seen), g)
+            if p not in seen:
+                seen[p] = g
+                accum[p] = 0
+            accum[p] += s
 
         # Rebuild deduplicated lists in insertion order.
         unique_prots = list(seen.keys())
-        unique_genes = [seen[p][1] for p in unique_prots]
-        unique_stoichs: list[int] = []
-        accum: dict[str, int] = {p: 0 for p in unique_prots}
-        for p, s in zip(merged_prots, merged_stoichs):
-            accum[p] += s
+        unique_genes = [seen[p] for p in unique_prots]
         unique_stoichs = [accum[p] for p in unique_prots]
 
         row["geneName"] = unique_genes
@@ -343,7 +349,7 @@ def _write_json(rows: list[dict], path: Path) -> None:
         {
             "complexID": r["complexID"],
             "name": r.get("name", ""),
-            "specie": r.get("species", ""),
+            "species": r.get("species", ""),
             "geneName": list(r.get("geneName", [])),
             "protID": list(r.get("protID", [])),
             "stochiometry": list(r.get("stochiometry", [])),

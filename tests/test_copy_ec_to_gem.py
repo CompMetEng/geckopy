@@ -210,3 +210,19 @@ def test_round_trip_with_fill_eccodes_from_gem_is_stable():
     model.ec.eccodes = ["", ""]
     fill_eccodes_from_gem(model)
     assert model.ec.eccodes == original
+
+
+def test_light_isozyme_rows_join_their_ec_numbers():
+    """001_r1 has 1.1.1.1;2.2.2.2 and 002_r1 has 2.2.2.2;3.3.3.3: the
+    reaction r1 gets 1.1.1.1, 2.2.2.2, 3.3.3.3 whatever the overwrite flag."""
+    for overwrite in (False, True):
+        model = _make_ec_model(
+            [("r1", None)], gecko_light=True, ec_rxn_prefix="001_",
+            ec_eccodes=["1.1.1.1;2.2.2.2"],
+        )
+        model.ec.rxns = ["001_r1", "002_r1"]
+        model.ec.eccodes = ["1.1.1.1;2.2.2.2", "2.2.2.2;3.3.3.3"]
+        copy_ec_to_gem(model, overwrite=overwrite)
+        assert model.reactions.get_by_id("r1").annotation["ec-code"] == [
+            "1.1.1.1", "2.2.2.2", "3.3.3.3",
+        ]

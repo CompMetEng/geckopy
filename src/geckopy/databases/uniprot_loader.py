@@ -15,11 +15,14 @@ matching MATLAB's dispEM-based hard failure.
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 # Separates the gene names in a Gene Names cell.
 _GENE_SEPARATOR = re.compile(r"[;\s]+")
@@ -153,11 +156,19 @@ def load_uniprot_tsv(
         )
 
     for entry, gene_cell, ec, mass_str, seq in read_quoted_tsv(text, 5, header_lines=1):
-        # MATLAB str2double returns NaN for empty or non-numeric; mirror.
+        # Thousands separators ("41,582") are dropped, as str2double does.
+        # An empty or non-numeric mass is NaN; a non-numeric one is logged.
         try:
-            mass_da = float(mass_str) if mass_str.strip() else float("nan")
+            mass_da = (
+                float(mass_str.replace(",", "")) if mass_str.strip()
+                else float("nan")
+            )
         except ValueError:
             mass_da = float("nan")
+            logger.warning(
+                "UniProt entry %s: mass %r is not a number; its molecular "
+                "weight is NaN.", entry, mass_str,
+            )
 
         gene_names = [name for name in _GENE_SEPARATOR.split(gene_cell) if name]
         if not gene_names:

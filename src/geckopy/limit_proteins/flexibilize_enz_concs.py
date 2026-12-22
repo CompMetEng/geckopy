@@ -115,7 +115,11 @@ def flexibilize_enz_concs(
     limiting enzyme, then multiplies its ``usage_prot_<enzyme>``
     upper bound by ``(1 + fold_change * iteration_count)``. If no
     enzyme is limiting (all control coefficients zero), the function
-    tries relaxing ``prot_pool_exchange``.
+    tries relaxing ``prot_pool_exchange``. If that gives no gain either,
+    the usage upper bounds of all measured enzymes and the pool are raised
+    to 1000 together, and then those of all enzymes, to find out whether
+    several bounds limit growth together. A log message states which of
+    these tests increases growth; the model is not changed by them.
 
     After the loop, a refinement pass solves ``min prot_pool_exchange``
     with ``bio_rxn`` constrained to a soft +/-0.25% band around
@@ -148,7 +152,9 @@ def flexibilize_enz_concs(
         reactions installed and ``model.ec.concs`` populated for at
         least some enzymes (typically by ``fill_enz_concs`` and
         ``constrain_enz_concs``). Mutated in place; ``ec.concs``
-        itself is left unchanged.
+        itself is left unchanged. When the function raises an error, the
+        bounds of the biomass reaction, the pool exchange and the usage
+        reactions are restored.
     exp_growth
         Target growth rate. Defaults to
         ``model.adapter.params.gr_exp``; raises ``ValueError`` when neither is set.
@@ -204,6 +210,30 @@ def flexibilize_enz_concs(
         purpose="flexibilize_enz_concs needs the biomass reaction id",
     )
     bio_rxn = model.reactions.get_by_id(bio_rxn_id)
+    # Every bound that the run can change: restored when it raises an error
+    changed = [bio_rxn]
+    changed += [r for r in model.reactions if r.id == POOL_EXCHANGE_ID]
+    changed += [r for r in model.reactions if r.id.startswith(USAGE_PREFIX)]
+    saved_bounds = [(r, r.bounds) for r in changed]
+    try:
+        return _flexibilize(model, exp_growth, fold_change, iter_per_enzyme, bio_rxn, verbose, per_complex)
+    except BaseException:
+        for r, bounds in saved_bounds:
+            r.bounds = bounds
+        raise
+
+
+def _flexibilize(
+    model: "EcModel",
+    exp_growth: float,
+    fold_change: float,
+    iter_per_enzyme: float,
+    bio_rxn,
+    verbose: bool,
+    per_complex: bool,
+) -> FlexEnzResult:
+    """Run ``flexibilize_enz_concs`` with its arguments resolved."""
+    bio_rxn_id = bio_rxn.id
     if bio_rxn.upper_bound < exp_growth:
         logger.info(
             "flexibilize_enz_concs: bio_rxn upper_bound (%g) was below "
@@ -259,7 +289,9 @@ def flexibilize_enz_concs(
         logger.warning(
             "flexibilize_enz_concs: FBA of the input model is %s, so there is "
             "no growth to flexibilize towards; no enzyme is flexibilized. "
-            "Check the enzyme-concentration and exchange constraints.",
+            "Check the enzyme-concentration and exchange constraints, or use "
+            "relax_enz_concs, which also relaxes the enzymes of a model "
+            "without a solution.",
             model.solver.status,
         )
         return FlexEnzResult()
@@ -302,6 +334,8 @@ def flexibilize_enz_concs(
             )
             if pool_pred_growth is not None:
                 pred_growth = pool_pred_growth
+            else:
+                _explain_no_limit(model, bio_rxn, exp_growth, pred_growth, proteins, verbose)
             # No enzyme limits growth any more: the highest growth reached is the
             # target of the final pass and of the reported model, whether or not
             # exp_growth was reached.
@@ -409,6 +443,70 @@ def _try_relax_pool(
         )
 
     return old_pool, new_pool, candidate_growth
+
+
+def _explain_no_limit(
+    model: "EcModel",
+    bio_rxn,
+    exp_growth: float,
+    pred_growth: float,
+    proteins: list[str],
+    verbose: bool,
+) -> None:
+    """Log what limits growth when no single enzyme and not the pool does.
+
+    Raising the usage upper bounds of all measured enzymes and the pool to
+    1000 together is tested first, then those of all enzymes and the pool.
+    The model is not changed."""
+    pool_rxn = model.reactions.get_by_id(POOL_EXCHANGE_ID)
+    usage_rxns = [r for r in model.reactions if r.id.startswith(USAGE_PREFIX)]
+    measured_ids = {f"{USAGE_PREFIX}{p}" for p in proteins}
+    min_gain = 1e-6 * max(1.0, pred_growth)
+    with model:
+        bio_rxn.upper_bound = exp_growth
+        pool_rxn.upper_bound = max(pool_rxn.upper_bound, 1000.0)
+        for r in usage_rxns:
+            if r.id in measured_ids:
+                r.upper_bound = max(r.upper_bound, 1000.0)
+        measured_growth = _optimal_growth(optimize_model(model))
+        for r in usage_rxns:
+            r.upper_bound = max(r.upper_bound, 1000.0)
+        all_sol = optimize_model(model)
+        all_growth = _optimal_growth(all_sol)
+    if measured_growth - pred_growth > min_gain:
+        logger.warning(
+            "flexibilize_enz_concs: several enzymes limit growth together: raising the usage "
+            "upper bounds of all %d enzymes with a concentration, and the protein pool "
+            "exchange, to 1000 at once gives growth %g, while raising one at a time gives a "
+            "gain of at most 0.001. relax_enz_concs relaxes enzymes together. The growth is %g.",
+            len(proteins), measured_growth, pred_growth,
+        )
+    elif all_growth - pred_growth > min_gain:
+        others = sorted(
+            r.id[len(USAGE_PREFIX):] for r in usage_rxns
+            if r.id not in measured_ids and r.upper_bound < 1000.0
+        )
+        listed = ", ".join(others[:10]) + (f" and {len(others) - 10} more" if len(others) > 10 else "")
+        logger.warning(
+            "flexibilize_enz_concs: raising the usage upper bounds of the enzymes with a "
+            "concentration and of the protein pool exchange to 1000 gives no gain, but raising "
+            "those of all enzymes to 1000 gives growth %g. The enzymes without a concentration "
+            "and with an upper bound below 1000 are: %s. The growth is %g.",
+            all_growth, listed, pred_growth,
+        )
+    elif all_sol.status != "optimal":
+        logger.warning(
+            "flexibilize_enz_concs: the test with the usage upper bounds of all enzymes and of the "
+            "protein pool exchange at 1000 has no optimal solution (status %s), so it does not show "
+            "whether enzymes limit growth. The growth is %g.", all_sol.status, pred_growth,
+        )
+    elif verbose:
+        logger.info(
+            "flexibilize_enz_concs: raising the usage upper bounds of all enzymes and of the "
+            "protein pool exchange to 1000 at once gives no gain either, so the inability to "
+            "reach exp_growth is not related to enzyme constraints. Maximum growth: %g.",
+            pred_growth,
+        )
 
 
 def _build_result(

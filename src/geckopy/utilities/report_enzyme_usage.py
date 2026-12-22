@@ -46,8 +46,8 @@ class EnzymeUsageReport:
     high_cap_usage
         DataFrame of enzymes whose ``cap_usage`` exceeds the
         ``high_cap_usage`` threshold. For enzymes catalysing multiple
-        flux-carrying reactions, a combined header row (with
-        ``"==="`` placeholders) is followed by per-reaction breakdown
+        reactions that draw more than 1e-7 mg/gDCW from them, a combined
+        header row (with ``"==="`` placeholders) is followed by per-reaction breakdown
         rows.
     top_abs_usage
         DataFrame of the top-N enzymes by absolute usage. Same
@@ -88,8 +88,8 @@ def report_enzyme_usage(
 
     1. **High capacity**: enzymes whose ``cap_usage`` exceeds
        ``high_cap_usage``. The enzymes catalysing more than one
-       flux-carrying reaction get a combined header row plus one
-       detail row per reaction, where the detail rows split the
+       reaction that draws more than 1e-7 mg/gDCW from them get a combined
+       header row plus one detail row per reaction, where the detail rows split the
        absolute usage proportionally to ``-S[prot_<enzyme>, rxn] *
        flux[rxn]``. Combined header rows use the literal ``"==="``
        placeholder for non-applicable string fields and ``NaN`` for
@@ -141,6 +141,12 @@ def report_enzyme_usage(
     for i in high_idx:
         prot = prot_ids[i]
         details = _per_rxn_details(model, prot, usage_data)
+        if not details:
+            # An enzyme at its cap with a usage below the threshold lists the
+            # reactions that draw more than 0.1 % of the largest draw
+            details = _per_rxn_details(model, prot, usage_data, min_usage=0.0)
+            largest = max((d["per_rxn_abs"] for d in details), default=0.0)
+            details = [d for d in details if d["per_rxn_abs"] > 1e-3 * largest]
         if not details:
             continue
         if len(details) == 1:
@@ -261,9 +267,10 @@ def _per_rxn_details(
     model: "EcModel",
     protein_id: str,
     usage_data: "EnzymeUsageResult",
+    min_usage: float = _FLUX_THRESHOLD,
 ) -> list[dict]:
-    """For an enzyme, return one dict per reaction it catalyses that
-    carries flux above the threshold."""
+    """For an enzyme, return one dict per reaction it catalyses whose flux
+    draws more than ``min_usage`` mg/gDCW from the enzyme."""
     try:
         rxns_df = get_reactions_from_enzyme(model, protein_id)
     except ValueError:
@@ -280,14 +287,14 @@ def _per_rxn_details(
     for _, row in rxns_df.iterrows():
         rxn_id = str(row["rxn_id"])
         flux = float(_lookup_flux(fluxes, rxn_id))
-        # Use |flux| so reverse-running reactions are not dropped and the
-        # per-reaction draws sum to the enzyme-level abs_usage header
-        # (enzyme_usage aggregates with abs() too).
-        if abs(flux) <= _FLUX_THRESHOLD:
-            continue
         rxn = model.reactions.get_by_id(rxn_id)
         coeff = rxn.metabolites.get(prot_met, 0.0)
+        # Use |coeff * flux| so reverse-running reactions are not dropped and the
+        # per-reaction draws sum to the enzyme-level abs_usage header
+        # (enzyme_usage aggregates with abs() too).
         per_rxn_abs = abs(float(coeff) * flux)
+        if per_rxn_abs <= min_usage:
+            continue
         ec_idx = model.ec.rxns.index(rxn_id)
         details.append({
             "rxn_id": rxn_id,

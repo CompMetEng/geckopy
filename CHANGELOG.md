@@ -10,6 +10,7 @@
 * Raise a `ValueError` for a select stage that lists `brenda`, `sabio_rk` or an unknown `database_` tier; the BRENDA rows are read through `database_exact`, `database_top` and `database_bottom` (was: the stage selected nothing, without a message).
 * Raise a `ValueError` that names the `data/kcats` folder when `standard` is true and no source file gave a kcat for any reaction (was: every kcat was NaN with the source `standard`).
 * Let the error of `adapter.get_spontaneous_reactions` reach the caller of `assign_standard_kcat` (was: it was ignored, and the spontaneous reactions got a standard kcat).
+* Raise `ValueError` with the row and column in `load_prot_data` for a cell that is not a number, `NA`, `na`, `NaN`, `#VALUE!` or empty, and mention decimal commas (was: the cell was read as NaN, so a file with decimal commas gave no measured enzyme).
 
 ### Fixes
 
@@ -46,6 +47,12 @@
 * Count the isozymes of a light model (`001_R2`, `002_R2`) as one reaction in the repeated-value check of `review_assignment` (was: as two reactions).
 * Accept a numpy integer or float as `kcat` in `set_kcat_for_reactions` (was: a `TypeError`).
 * Read the BRENDA release of the measurement table in `update_kcat_sources` from the first line of the file (was: the whole table was loaded, once for `ec_tree` and once for `homologs`).
+* Test the usage upper bounds of all measured enzymes and the protein pool together, then of all enzymes, in `flexibilize_enz_concs` before it logs that growth is not related to enzyme constraints, and log which test increases growth (was: it logged that the pool was not limiting when several enzymes limit growth together).
+* Name `relax_enz_concs` in the warning of `flexibilize_enz_concs` for a model without a solution, which `relax_enz_concs` can relax.
+* Make the `ValueError` of `relax_enz_concs` test all usage upper bounds and the protein pool at 1000, and name the enzymes without a concentration that limit growth (was: it stated that the target is not limited by protein when the upper bound of an unmeasured enzyme was the cause).
+* Restore the bounds of the biomass reaction, the pool exchange and the usage reactions when `relax_enz_concs`, `flexibilize_enz_concs` or `relax_proteomics_greedy` raise an error (was: the upper bound of the biomass reaction stayed raised, and `relax_proteomics_greedy` left the relaxed enzymes relaxed).
+* Decide in `report_enzyme_usage` whether a reaction carries an enzyme from the usage it draws, above 1e-7 mg/gDCW (was: from the flux of the reaction, which left a slow enzyme at its cap out of the high-capacity table).
+* Keep the measured value of a UniProt ID that is also in a row without a value in `fill_enz_concs`, and log a warning for different measured values (was: the last row, also when it had no value).
 
 ## 4.0.0b3 (2026-11-23)
 

@@ -39,6 +39,11 @@ def load_prot_data(
     condition 0's triplicate, next two are condition 1's duplicate).
     Levels are in mg/gDCW.
 
+    A cell that is empty or one of ``NA``, ``na``, ``NaN`` and ``#VALUE!`` is
+    read as not measured (NaN). Any other cell that is not a number raises
+    ``ValueError`` that names the row and the column, and mentions decimal
+    commas when the cell has one.
+
     An abundance of 0 is read as not measured (NaN) before any filter,
     unless ``zeros_as_measured`` is set. This applies to a file and to a
     ``ProtData`` source, with ``filter_data`` True and False.
@@ -216,12 +221,12 @@ def _load_raw(
 
     uniprot_ids: list[str] = []
     values: list[list[float]] = []
-    for r in data:
+    for n, r in enumerate(data, start=1):
         # Pad short rows so indexing is safe.
         while len(r) < expected_cols:
             r.append("")
         uniprot_ids.append(r[0].strip())
-        values.append([_parse_float(c) for c in r[1:expected_cols]])
+        values.append([_parse_float(c, path, n, r[0].strip(), j) for j, c in enumerate(r[1:expected_cols], start=2)])
 
     if not values:
         return uniprot_ids, np.empty((0, total_replicates), dtype=float)
@@ -229,14 +234,23 @@ def _load_raw(
     return uniprot_ids, np.array(values, dtype=float)
 
 
-def _parse_float(s: str) -> float:
+def _parse_float(s: str, path: Path, row: int, uniprot_id: str, column: int) -> float:
+    """Number in a cell; NaN for an empty cell and the tokens NA, na, NaN and #VALUE!.
+
+    Any other text raises ``ValueError`` that names the row (counted from the
+    first row below the header) and the column (counted from 1 for the
+    UniProt column)."""
     s = s.strip()
     if s in _NAN_TOKENS:
         return float("nan")
     try:
         return float(s)
     except ValueError:
-        return float("nan")
+        hint = "; a decimal comma is not accepted, use a decimal point" if "," in s else ""
+        raise ValueError(
+            f"{path}: row {row} (UniProt ID {uniprot_id!r}), column {column}: {s!r} is not a number "
+            f"and not one of NA, na, NaN, #VALUE! or empty{hint}."
+        ) from None
 
 
 def _max_missing_for(

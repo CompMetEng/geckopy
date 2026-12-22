@@ -210,3 +210,20 @@ def test_negative_abundance_of_a_protein_outside_the_model_is_not_read():
     pd = _prot_data([("P1", 5.0), ("X1", -1.0)])
     fill_enz_concs(model, pd)
     np.testing.assert_array_equal(model.ec.concs, [5.0])
+
+
+@pytest.mark.parametrize("values", [[5.0, np.nan], [np.nan, 5.0]])
+def test_a_missing_value_never_replaces_a_measured_one(values, caplog):
+    # P1 is in two rows, one of them without a value: the measured 5 stays, without a warning.
+    model = _ec_model(["P1", "P2"])
+    fill_enz_concs(model, _prot_data([("P1", values[0]), ("P1", values[1])]))
+    np.testing.assert_array_equal(model.ec.concs, [5.0, np.nan])
+    assert "different measured values" not in caplog.text
+
+
+def test_different_measured_values_keep_the_last_row_and_warn(caplog):
+    model = _ec_model(["P1", "P2"])
+    with caplog.at_level("WARNING"):
+        fill_enz_concs(model, _prot_data([("P1", 5.0), ("P1", 6.0)]))
+    np.testing.assert_array_equal(model.ec.concs, [6.0, np.nan])
+    assert "different measured values for P1" in caplog.text

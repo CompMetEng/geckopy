@@ -90,8 +90,14 @@ def relax_enz_concs(
     ------
     ValueError
         If no enzyme is measured, the weighting is unknown, or no
-        relaxation reaches ``exp_growth`` (the target is then not limited
-        by protein).
+        relaxation of the measured enzymes and the pool reaches
+        ``exp_growth``. The message then tests the usage upper bounds of
+        all enzymes and the pool exchange raised to 1000 together. When that
+        reaches ``exp_growth``, the message lists the enzymes without a
+        concentration whose upper bound is below 1000, which limit growth;
+        otherwise it states the maximum growth, which protein does not
+        limit. When the function raises an error, the bounds of the usage
+        reactions, the pool exchange and the biomass reaction are restored.
     """
     from optlang.symbolics import add
 
@@ -136,25 +142,32 @@ def relax_enz_concs(
     old_bio_bounds = bio.bounds
     previous_objective = model.objective.expression
     previous_direction = model.objective.direction
+    # Every bound that the run changes before the solution is known; restored
+    # when the LP is not optimal and when an error is raised
+    saved_bounds = [(r, r.bounds) for r in
+                    [model.reactions.get_by_id(f"{USAGE_PREFIX}{enzymes[i]}") for i in measured] + [pool, bio]]
 
     folds, added = [], []
-    for k, unit in enumerate(units):
-        x = model.problem.Variable(f"relax_unit_{k}", lb=0.0, ub=None)
-        added.append(x)
-        for i in unit:
-            rxn = model.reactions.get_by_id(f"{USAGE_PREFIX}{enzymes[i]}")
-            rxn.upper_bound = 1000.0
-            added.append(model.problem.Constraint(
-                rxn.flux_expression - max(base[i], floor) * x, ub=base[i], name=f"relax_cap_{enzymes[i]}",
-            ))
-        folds.append((x, unit))
-    pool_x = model.problem.Variable("relax_pool", lb=0.0, ub=None)
-    pool.upper_bound = 1000.0
-    added += [pool_x, model.problem.Constraint(pool.flux_expression - pool_cap * pool_x, ub=pool_cap, name="relax_cap_pool")]
-    bio.bounds = (exp_growth, max(bio.upper_bound, exp_growth))
-    model.add_cons_vars(added)
-
+    attached = False
+    feasible = False
     try:
+        for k, unit in enumerate(units):
+            x = model.problem.Variable(f"relax_unit_{k}", lb=0.0, ub=None)
+            added.append(x)
+            for i in unit:
+                rxn = model.reactions.get_by_id(f"{USAGE_PREFIX}{enzymes[i]}")
+                rxn.upper_bound = 1000.0
+                added.append(model.problem.Constraint(
+                    rxn.flux_expression - max(base[i], floor) * x, ub=base[i], name=f"relax_cap_{enzymes[i]}",
+                ))
+            folds.append((x, unit))
+        pool_x = model.problem.Variable("relax_pool", lb=0.0, ub=None)
+        pool.upper_bound = 1000.0
+        added += [pool_x, model.problem.Constraint(pool.flux_expression - pool_cap * pool_x, ub=pool_cap, name="relax_cap_pool")]
+        bio.bounds = (exp_growth, max(bio.upper_bound, exp_growth))
+        model.add_cons_vars(added)
+        attached = True
+
         terms = [(1.0 if weight == "relative" else sum(max(base[i], floor) for i in unit)) * x for x, unit in folds]
         terms.append(pool_weight * (1.0 if weight == "relative" else pool_cap) * pool_x)
         model.objective = model.problem.Objective(add(terms), direction="min")
@@ -162,18 +175,17 @@ def relax_enz_concs(
         feasible = solution.status == "optimal"
         values = model.solver.primal_values if feasible else {}
     finally:
-        model.remove_cons_vars(added)
+        if attached:
+            model.remove_cons_vars(added)
         model.objective = model.problem.Objective(previous_objective, direction=previous_direction)
-        bio.bounds = (old_bio_bounds[0], max(old_bio_bounds[1], exp_growth))
+        if feasible:
+            bio.bounds = (old_bio_bounds[0], max(old_bio_bounds[1], exp_growth))
+        else:
+            for r, bounds in saved_bounds:
+                r.bounds = bounds
 
     if not feasible:
-        for i, cap in old_caps.items():
-            model.reactions.get_by_id(f"{USAGE_PREFIX}{enzymes[i]}").upper_bound = cap
-        pool.upper_bound = pool_cap
-        raise ValueError(
-            f"relax_enz_concs: no relaxation of the measured enzymes or the protein pool reaches "
-            f"growth {exp_growth:g} ({solution.status}); the target is not limited by protein."
-        )
+        raise ValueError(_explain_infeasible(model, bio, exp_growth, {enzymes[i] for i in measured}, solution.status))
 
     ids, old, new = [], [], []
     for x, unit in folds:
@@ -191,3 +203,33 @@ def relax_enz_concs(
     result = FlexEnzResult(uniprot_ids=ids, old_concs=np.array(old, dtype=float),
                            flex_concs=np.array(new, dtype=float), frequence=np.ones(len(ids), dtype=int))
     return _finalize_and_sort(_maybe_add_pool(result, pool_cap if pool_new is not None else None, pool_new))
+
+
+def _explain_infeasible(model: "EcModel", bio, exp_growth: float, measured: set[str], status: str) -> str:
+    """Message for a target that no relaxation of the measured enzymes and the pool reaches.
+
+    The maximum growth with the usage upper bounds of all enzymes and the
+    pool exchange at 1000 shows whether protein limits it."""
+    usage_rxns = [r for r in model.reactions if r.id.startswith(USAGE_PREFIX)]
+    with model:
+        for r in usage_rxns:
+            r.upper_bound = max(r.upper_bound, 1000.0)
+        pool = model.reactions.get_by_id(POOL_EXCHANGE_ID)
+        pool.upper_bound = max(pool.upper_bound, 1000.0)
+        bio.bounds = (0.0, max(bio.upper_bound, exp_growth))
+        model.objective = bio.id
+        model.objective_direction = "max"
+        solution = optimize_model(model)
+        growth = float(solution.objective_value) if solution.status == "optimal" else None
+    head = (f"relax_enz_concs: no relaxation of the measured enzymes or the protein pool reaches "
+            f"growth {exp_growth:g} ({status})")
+    if growth is not None and growth >= exp_growth * (1 - 1e-6):
+        others = sorted(r.id[len(USAGE_PREFIX):] for r in usage_rxns
+                        if r.id[len(USAGE_PREFIX):] not in measured and r.upper_bound < 1000.0)
+        listed = ", ".join(others[:10]) + (f" and {len(others) - 10} more" if len(others) > 10 else "")
+        return (f"{head}. Raising the usage upper bounds of all enzymes and the protein pool exchange to "
+                f"1000 reaches it, so the upper bounds of enzymes without a measured concentration limit "
+                f"growth. Those below 1000 are: {listed}.")
+    reached = f"the maximum growth is {growth:g}" if growth is not None else "the model has no optimal solution"
+    return (f"{head}. Raising the usage upper bounds of all enzymes and the protein pool exchange to 1000 "
+            f"does not reach it either ({reached}); the target is not limited by protein.")

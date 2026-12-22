@@ -89,3 +89,16 @@ def test_homolog_presets(tmp_path):
         ("select", ["custom", "database_top"]), ("combine", ["ec_tree", "homologs"]), ("combine", ["okp"])]
     adapter.params.kcat_assignment.preset = "ec_tree_okp"
     assert kcat_assignment_config(adapter).stages[1].sources == ["ec_tree", "homologs", "okp"]
+
+
+def test_kcats_from_homologs_reads_compressed_measurements(tmp_path):
+    """A BRENDA folder with measurements.tsv.xz and no measurements.tsv is used as it is."""
+    import lzma
+
+    model, adapter, project = _project(tmp_path)
+    table = project / "data" / "brenda" / "measurements.tsv"
+    table.with_name("measurements.tsv.xz").write_bytes(lzma.compress(table.read_bytes()))
+    table.unlink()
+    kcat_list = kcats_from_homologs(model, save=False, adapter=adapter)
+    assert list(kcat_list["rxn_id"]) == ["R3"]
+    assert kcat_list["kcat"].iloc[0] == pytest.approx(20.0)

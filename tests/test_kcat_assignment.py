@@ -2,6 +2,7 @@
 
 GECKO's kcatAssignmentTests (tc0079-tc0082) test the same.
 """
+import re
 import shutil
 from pathlib import Path
 
@@ -311,3 +312,21 @@ def test_direct_kcats_from_brenda_follows_preset_or_stages(tmp_path):
     kcats_from_brenda(model, adapter=adapter)
     _, meta = read_kcat_source(project / "data" / "kcats" / "brenda.tsv")
     assert '"aggregation":"max"' in meta["parameters"]
+
+
+def test_update_kcat_sources_compares_the_recorded_inputs(tmp_path):
+    """A file records what it was computed from; a change of the EC numbers makes it outdated,
+    a file without the record is not compared."""
+    base, adapter, project = _project(tmp_path, '[kcat_assignment]\npreset = "gecko_median"\n')
+    update_kcat_sources(base, adapter=adapter)
+    file = project / "data" / "kcats" / "brenda.tsv"
+    text = file.read_text(encoding="utf-8")
+    assert re.search(r"^# inputs: \{\"ec\":\"[0-9a-f]{64}\"\}$", text, re.MULTILINE)
+    assert update_kcat_sources(base, dry_run=True, adapter=adapter).set_index("source").loc["brenda", "status"] == "current"
+    changed = base.copy()
+    changed.ec.eccodes[0] = "9.9.9.9"
+    row = update_kcat_sources(changed, dry_run=True, adapter=adapter).set_index("source").loc["brenda"]
+    assert row["status"] == "outdated" and "EC numbers" in row["note"]
+    file.write_text(re.sub(r"^# inputs:.*\n", "", text, flags=re.MULTILINE), encoding="utf-8")
+    row = update_kcat_sources(changed, dry_run=True, adapter=adapter).set_index("source").loc["brenda"]
+    assert row["status"] == "current" and "no record of its inputs" in row["note"]

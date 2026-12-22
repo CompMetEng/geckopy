@@ -7,7 +7,7 @@ enzyme set rather than by ``model.ec.rxns``, so a file stays valid when the
 ecModel is rebuilt, and applies to full and light models alike.
 
 The file is UTF-8 text with LF line endings. It starts with ``#`` header
-lines (source, generator, parameters, data, kind, created), then a
+lines (source, generator, parameters, data, inputs, kind, created), then a
 tab-separated table with the columns ``rxn``, ``enzymes``, ``substrate``,
 ``kcat``, ``log10_sd``, ``source``, ``detail``, ``ec_code`` and ``note``,
 sorted by reaction, enzymes, substrate and source. GECKO (MATLAB) reads and
@@ -15,6 +15,7 @@ writes the same files with ``saveKcatSource`` and ``loadKcatSource``.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import re
@@ -22,7 +23,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -46,6 +47,9 @@ _META_RE = re.compile(r"^\s*#\s*([A-Za-z][A-Za-z0-9_]{0,62})\s*:\s?(.*)$", re.AS
 #: enzyme-substrate pairs.
 OKP_METHODS = ("CataPro", "CatRange", "DLKcat", "EITLEM", "KinForm-H", "KinForm-L",
                "OmniESI", "OmniESI-O2DENet", "UniKP")
+#: The OKP methods with parameters in ``kcatCombineParams.tsv`` of geckopy's BRENDA
+#: release (the methods that can be combined); CatRange predicts classes and has none.
+OKP_COMBINE_METHODS = tuple(m for m in OKP_METHODS if m != "CatRange")
 #: The OKP method of the ``okp`` source group by default; a project sets another in
 #: ``[kcat_sources.okp] method`` (one that has combination parameters: not
 #: CatRange, which predicts classes).
@@ -72,7 +76,7 @@ def _okp_method_names(method: Any) -> list[str]:
     elif isinstance(method, list) and method and all(isinstance(m, str) for m in method):
         names = list(method)
     else:
-        raise ValueError("kcat_sources.okp.method must be a string")
+        raise ValueError("kcat_sources.okp.method must be a string or a non-empty list of strings")
     unknown = list(dict.fromkeys(m for m in names if m not in OKP_METHODS))
     if unknown:
         raise ValueError(f"Unknown OKP method {', '.join(unknown)} in [kcat_sources.okp] method; "
@@ -116,6 +120,60 @@ def ec_rxn_keys(model: "EcModel") -> tuple[list[str], list[str]]:
             cols = []
         enzymes.append(" + ".join(sorted({ec.enzymes[j] for j in cols})))
     return base, enzymes
+
+
+def kcat_source_inputs(model: "EcModel", keys: Sequence[str]) -> dict[str, str]:
+    """Fingerprints of what a kcat source is computed from.
+
+    One SHA-256 fingerprint (hexadecimal) per kind of model data, so that a
+    kcat source file can record the data it was computed from and
+    ``update_kcat_sources`` can tell whether the model has changed since. The
+    fingerprint of a kind is made from lines of text, sorted without
+    duplicates, joined by a line feed and encoded as UTF-8; GECKO makes the
+    same fingerprints (``kcatSourceInputs``).
+
+    - ``ec``: the conventional reaction and the EC numbers of each
+      ``model.ec`` reaction (tab separated);
+    - ``enzymes``: the conventional reaction and the enzymes of each
+      ``model.ec`` reaction (see :func:`ec_rxn_keys`);
+    - ``sequences``: each enzyme and its protein sequence;
+    - ``smiles``: the name and SMILES of each metabolite with a SMILES.
+
+    The standard enzyme and its reactions (see ``assign_standard_kcat``) are
+    left out: no source is computed from them.
+
+    Parameters
+    ----------
+    model
+        The ecModel.
+    keys
+        The kinds to fingerprint: ``ec``, ``enzymes``, ``sequences``, ``smiles``.
+
+    Returns
+    -------
+    dict
+        One entry per kind.
+    """
+    from raven_toolbox.annotation import met_smiles
+
+    base, enzyme_sets = ec_rxn_keys(model)
+    keep = [i for i, e in enumerate(enzyme_sets) if e != "standard"]
+    out = {}
+    for key in keys:
+        if key == "ec":
+            codes = [c or "" for c in model.ec.eccodes]
+            lines = [f"{base[i]}\t{codes[i]}" for i in keep if i < len(codes)]
+        elif key == "enzymes":
+            lines = [f"{base[i]}\t{enzyme_sets[i]}" for i in keep]
+        elif key == "sequences":
+            lines = [f"{e}\t{s or ''}" for e, s in zip(model.ec.enzymes, model.ec.sequence or [])
+                     if e != "standard"]
+        elif key == "smiles":
+            lines = [f"{m.name}\t{s}" for m in model.metabolites if (s := met_smiles(m))]
+        else:
+            raise ValueError(f"Unknown kind of input {key!r}. Kinds: ec, enzymes, sequences, smiles.")
+        out[key] = hashlib.sha256("\n".join(sorted(set(lines))).encode("utf-8")).hexdigest()
+    return out
 
 
 def format_number(x: Any) -> str:
@@ -283,6 +341,7 @@ def save_kcat_source(
     generator: str = "save_kcat_source",
     parameters: Optional[dict] = None,
     data: str = "",
+    inputs: Optional[dict[str, str]] = None,
     kind: str = "gathered",
 ) -> Path:
     """Write a kcat list to the kcat source file ``<name>.tsv``.
@@ -311,6 +370,10 @@ def save_kcat_source(
     generator, parameters, data
         What produced the values, its settings (written as JSON with sorted
         keys) and the version of the data they come from.
+    inputs
+        Fingerprints of the model data the values are computed from (see
+        :func:`kcat_source_inputs`), written as JSON with sorted keys. A
+        file without them is read as before (default: none).
     kind
         ``"gathered"`` (default) or ``"curated"``.
 
@@ -365,6 +428,7 @@ def save_kcat_source(
         f"# generator: {_clean(generator)} (geckopy {_geckopy_version()})",
         f"# parameters: {_parameters_json(parameters)}",
         f"# data: {_clean(data)}",
+        *([f"# inputs: {_parameters_json(inputs)}"] if inputs else []),
         f"# kind: {kind}",
         f"# created: {created}",
         "\t".join(COLUMNS),

@@ -426,8 +426,8 @@ def test_okp_source_tables_are_limited_to_known_methods(tmp_path):
 
 
 @pytest.mark.parametrize("extra, message", [
-    ("[kcat_sources.okp]\nmethod = 1\n", "kcat_sources.okp.method must be a string"),
-    ("[kcat_sources.okp]\nmethod = [1]\n", "kcat_sources.okp.method must be a string"),
+    ("[kcat_sources.okp]\nmethod = 1\n", "kcat_sources.okp.method must be a string or a non-empty list of strings"),
+    ("[kcat_sources.okp]\nmethod = [1]\n", "kcat_sources.okp.method must be a string or a non-empty list of strings"),
     ("[kcat_sources.okp]\nmethods = \"KinForm-H\"\n", "unknown key kcat_sources.okp.methods in model_adapter.toml"),
     ("kcat_sources.brenda = 1\n", "kcat_sources.brenda must be a table"),
     ("kcat_sources.foo = 1\n", "unknown key kcat_sources.foo in model_adapter.toml"),
@@ -482,3 +482,23 @@ preset = "gecko_classic"
         "kcat_sources.ec_tree.k = 3  [file]",
         "kcat_sources.okp.method = UniKP  [file]",
     ]
+
+
+def test_okp_method_without_combination_parameters_is_refused_at_load(tmp_path):
+    """CatRange has no parameters in kcatCombineParams.tsv: the default preset combines the OKP
+    predictions, so the adapter is refused, naming the methods that can be combined. A preset
+    without a combine stage, or methods that have parameters, are accepted."""
+    folder = _write_adapter_folder(
+        tmp_path, MINIMAL_TOML + '[kcat_sources.okp]\nmethod = ["UniKP", "CatRange"]\n')
+    with pytest.raises(ValueError) as err:
+        ModelAdapter.from_folder(folder)
+    assert str(err.value) == (
+        f"{folder.resolve() / 'model_adapter.toml'}: CatRange has no parameters in kcatCombineParams.tsv "
+        "and a stage of [kcat_assignment] combines it. Methods that can be combined: CataPro, DLKcat, "
+        "EITLEM, KinForm-H, KinForm-L, OmniESI, OmniESI-O2DENet, UniKP.")
+    (folder / "model_adapter.toml").write_text(
+        MINIMAL_TOML + '[kcat_assignment]\npreset = "gecko_median"\n[kcat_sources.okp]\nmethod = "CatRange"\n')
+    assert ModelAdapter.from_folder(folder).params.kcat_sources["okp"]["method"] == "CatRange"
+    (folder / "model_adapter.toml").write_text(
+        MINIMAL_TOML + '[kcat_sources.okp]\nmethod = ["UniKP", "KinForm-L"]\n')
+    ModelAdapter.from_folder(folder)

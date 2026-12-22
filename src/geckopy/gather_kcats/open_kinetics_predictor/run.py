@@ -195,7 +195,7 @@ def _fetch_open_kinetics_predictor(
                 f"use_stored=True but no stored result at {out_file}. "
                 f"Run _fetch_open_kinetics_predictor(use_stored=False) first."
             )
-        return True, _parse_okp_output(model, out_file)
+        return True, _parse_okp_output(model, out_file, data_dir=data_dir)
 
     api_key = _resolve_api_key(api_key, adapter)
     if job_id is None:
@@ -213,7 +213,7 @@ def _fetch_open_kinetics_predictor(
             out_file.write_text(csv_text, encoding="utf-8")
             logger.info("OKP job %s completed; result stored at %s.",
                         job_id, out_file)
-            return True, _parse_okp_output(model, csv_text)
+            return True, _parse_okp_output(model, csv_text, data_dir=data_dir)
 
         if state == "failed":
             raise OKPError(

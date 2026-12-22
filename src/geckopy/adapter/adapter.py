@@ -97,7 +97,11 @@ class ModelAdapter:
 
         # Note: a subclass in the project's `adapter.py` is not auto-discovered;
         # import and instantiate your ModelAdapter subclass explicitly.
-        return cls(params)
+        adapter = cls(params)
+        from ..gather_kcats.kcat_assignment import check_okp_combinable
+
+        check_okp_combinable(adapter)
+        return adapter
 
     # Overridable methods. The default implementations match the MATLAB
     # base class behavior. Subclass and override as needed.

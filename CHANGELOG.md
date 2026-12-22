@@ -6,6 +6,7 @@
 
 * Raise a `ValueError` in `add_new_rxns_to_ec` before the model is changed when a gene of a rule is in the model but has no enzyme in `ec.genes` (was: the reaction was added without a coupling to that gene, and without a message).
 * Import `FSEOFResult` and `fseof` in `ec_fseof` from `raven_toolbox.analysis` (was: `raven_toolbox.analysis.fseof`) (#103)
+* Refuse an OKP method without parameters in `kcatCombineParams.tsv` (CatRange) in `ModelAdapter.from_folder` when a stage combines it, with a message that lists the methods that can be combined (was: an error when the kcats were assigned).
 
 ### Fixes
 
@@ -27,6 +28,13 @@
 * Join the EC numbers of the isozyme rows of a light reaction in `copy_ec_to_gem` (was: the first row with `overwrite=False`, the last with `overwrite=True`).
 * Raise an error in `download_uniprot` and write no file when the response has only the header line (was: a header-only file that later runs reused).
 * Read a UniProt mass with a thousands separator (`41,582`) in `load_uniprot_tsv`, and log a warning for a mass that is not a number (was: NaN without a message).
+* Make `update_kcat_sources` compare what a source file was computed from (EC numbers, enzymes, sequences, SMILES) with the model, from a new `# inputs:` header line that `save_kcat_source` writes (`kcat_source_inputs` makes the fingerprints); a file without the line is reported as current with the note that it has no record of its inputs (was: a change of the model was not noticed).
+* Say in the message about `[kcat_sources.okp] method` that a list of method names is accepted (was: "must be a string").
+* Assign an OKP prediction in `kcats_from_okp` only to the reactions that have the enzyme and substrate of the input, after the currency metabolites are left out (was: to every reaction of the enzyme that consumes the metabolite).
+* Read `measurements.tsv.xz` in `kcats_from_homologs` (was: only `measurements.tsv`, otherwise the BRENDA release was downloaded).
+* Write the input of `kcats_from_dlkcat` with `via="docker"` to a temporary file and replace `data/DLKcat.tsv` only after a successful run (was: the earlier predictions were overwritten before the run).
+* Treat the first line of a DLKcat output as a header only when its kcat field is not a number (was: always, so a file without a header lost a row).
+* Build the DLKcat and OKP input from the sparse stoichiometric matrix, with the same rows (was: a dense copy of the whole matrix, which could run out of memory for a large model).
 
 ## 4.0.0b3 (2026-11-23)
 

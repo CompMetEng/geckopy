@@ -219,10 +219,7 @@ def extract_enzyme_substrate_pairs(
     s_matrix = _build_s_matrix(model, metabolites)
 
     # Zero out ignored metabolites.
-    s_lil = s_matrix.tolil()
-    for i in np.where(ignore_mask)[0]:
-        s_lil[i, :] = 0
-    reduced_s = s_lil.tocsr()
+    reduced_s = (sparse.diags((~np.asarray(ignore_mask, dtype=bool)).astype(float)) @ s_matrix).tocsr()
 
     # Strip currency pairs.
     reduced_s = _strip_currency_pairs(
@@ -232,7 +229,7 @@ def extract_enzyme_substrate_pairs(
     # Subset to selected reactions.
     rxn_id_to_col = {r.id: j for j, r in enumerate(model.reactions)}
     selected_cols = np.array([rxn_id_to_col[r] for r in selected_orig])
-    sub_matrix = reduced_s[:, selected_cols].toarray()
+    sub_matrix = reduced_s[:, selected_cols].tocoo()
 
     # (substrate_idx, local_rxn_idx) pairs where coefficient is negative.
     #
@@ -240,8 +237,11 @@ def extract_enzyme_substrate_pairs(
     # sparse matrix column-major, so the pairs come out reaction-major
     # (all substrates of reaction 1, then of reaction 2, ...). numpy's
     # `where` is row-major, which would group by substrate instead; the
-    # transpose restores MATLAB's row order in the written file.
-    local_rxn_idx, substrate_idx = np.where(sub_matrix.T < 0)
+    # ordering restores MATLAB's row order in the written file.
+    negative = sub_matrix.data < 0
+    order = np.lexsort((sub_matrix.row[negative], sub_matrix.col[negative]))
+    local_rxn_idx = sub_matrix.col[negative][order]
+    substrate_idx = sub_matrix.row[negative][order]
 
     if len(substrate_idx) == 0:
         return pd.DataFrame(columns=_PAIR_COLUMNS)
@@ -289,13 +289,17 @@ def _build_s_matrix(model, metabolites) -> sparse.csr_matrix:
     """Stoichiometric matrix in (metabolite, reaction) cobra order."""
     met_idx = {m.id: i for i, m in enumerate(metabolites)}
     reactions = list(model.reactions)
-    s = sparse.lil_matrix(
-        (len(metabolites), len(reactions)), dtype=float,
-    )
+    rows: list[int] = []
+    cols: list[int] = []
+    values: list[float] = []
     for j, rxn in enumerate(reactions):
         for met, coeff in rxn.metabolites.items():
-            s[met_idx[met.id], j] = coeff
-    return s.tocsr()
+            rows.append(met_idx[met.id])
+            cols.append(j)
+            values.append(coeff)
+    return sparse.csr_matrix(
+        (values, (rows, cols)), shape=(len(metabolites), len(reactions)), dtype=float,
+    )
 
 
 def _strip_currency_pairs(
@@ -309,8 +313,10 @@ def _strip_currency_pairs(
     if not currency_pairs:
         return s_matrix
 
-    s = s_matrix.tolil()
-    s_dense = s_matrix.toarray()  # for faster row/col reads in the inner loop
+    # Column-compressed storage: a column is a slice of ``indices`` and
+    # ``data``, so no dense copy of the matrix is made.
+    s = s_matrix.tocsc(copy=True)
+    entry_col = np.repeat(np.arange(s.shape[1]), np.diff(s.indptr))
 
     for left_norm, right_norm in currency_pairs:
         left_idx = [
@@ -323,8 +329,11 @@ def _strip_currency_pairs(
             continue
 
         # Reactions containing any "left" met (any nonzero coeff).
-        left_mask = (s_dense[left_idx, :] != 0).any(axis=0)
-        right_mask = (s_dense[right_idx, :] != 0).any(axis=0)
+        nonzero = s.data != 0
+        left_mask = np.zeros(s.shape[1], dtype=bool)
+        left_mask[entry_col[nonzero & np.isin(s.indices, left_idx)]] = True
+        right_mask = np.zeros(s.shape[1], dtype=bool)
+        right_mask[entry_col[nonzero & np.isin(s.indices, right_idx)]] = True
         pair_rxns = np.where(left_mask & right_mask)[0]
         if len(pair_rxns) == 0:
             continue
@@ -332,14 +341,14 @@ def _strip_currency_pairs(
         all_pair_indices = left_idx + right_idx
 
         for j in pair_rxns:
-            col = s_dense[:, j].copy()
-            col[all_pair_indices] = 0
-            if (col < 0).any():
+            rows = s.indices[s.indptr[j]:s.indptr[j + 1]]
+            values = s.data[s.indptr[j]:s.indptr[j + 1]]  # a view of s.data
+            in_pair = np.isin(rows, all_pair_indices)
+            if (values[~in_pair] < 0).any():
                 # Remove the pair from this reaction.
-                for i in all_pair_indices:
-                    s[i, j] = 0
-                    s_dense[i, j] = 0
+                values[in_pair] = 0
 
+    s.eliminate_zeros()
     return s.tocsr()
 
 

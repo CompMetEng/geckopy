@@ -105,7 +105,8 @@ def fit_sigma(
     first grid point with the smallest error is kept. For a target that growth
     cannot reach this is the first sigma of the growth plateau when the
     plateau values are identical; values that differ by solver noise can move
-    the selection to a later grid point, as in ``sigmaFitter.m``. A model that
+    the selection to a later grid point, whereas ``sigmaFitter.m`` takes the
+    first sigma within a relative 1e-9 of the best growth. A model that
     cannot grow at any sigma gives the first grid point, ``1 / n_sigma_steps``.
     ``method="bisect"`` exploits that growth is monotone non-decreasing in
     sigma and finds the best sigma, to a resolution of 1e-6 and not on the

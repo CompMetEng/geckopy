@@ -1,4 +1,5 @@
 """Tests for the ModelAdapter and ModelParameters."""
+import re
 from pathlib import Path
 
 import pytest
@@ -502,3 +503,47 @@ def test_okp_method_without_combination_parameters_is_refused_at_load(tmp_path):
     (folder / "model_adapter.toml").write_text(
         MINIMAL_TOML + '[kcat_sources.okp]\nmethod = ["UniKP", "KinForm-L"]\n')
     ModelAdapter.from_folder(folder)
+
+
+def test_empty_name_contains_selects_no_reaction(tmp_path):
+    # name_contains = "" is a text that no rule uses, as in GECKO: of the reactions R1 ("enzyme 1")
+    # and R2 ("enzyme 2") neither is spontaneous.
+    import cobra
+
+    folder = _write_adapter_folder(tmp_path, MINIMAL_TOML + '[spontaneous]\nname_contains = ""\n')
+    model = cobra.Model("m")
+    for i in (1, 2):
+        model.add_reactions([cobra.Reaction(f"R{i}", name=f"enzyme {i}")])
+    assert ModelAdapter.from_folder(folder).get_spontaneous_reactions(model) == []
+
+
+def test_a_whole_number_is_accepted_for_the_text_identifiers(tmp_path):
+    # id = 559292 is the TOML integer 559292; it is stored as the text "559292", as GECKO reads it.
+    # A number with a fraction and true are not identifiers.
+    toml = MINIMAL_TOML + "[uniprot]\nid = 559292\n[kegg]\nid = 12\n"
+    params = ModelAdapter.from_folder(_write_adapter_folder(tmp_path, toml)).params
+    assert params.uniprot.id == "559292"
+    assert params.kegg.id == "12"
+    for bad in ("1.5", "true"):
+        with pytest.raises(ValidationError):
+            ModelAdapter.from_folder(_write_adapter_folder(tmp_path, MINIMAL_TOML + f"[uniprot]\nid = {bad}\n"))
+
+
+@pytest.mark.parametrize("lines, message", [
+    ('[uniprot]\nreviewed = "false"\n', "must be true or false, found 'false'"),
+    ("[uniprot]\nreviewed = 1\n", "must be true or false, found 1"),
+    ('sigma = "0.5"\n', "must be a number, found '0.5'"),
+    ("sigma = true\n", "must be a number, found True"),
+    ('[[kcat_assignment.stage]]\nsources = ["custom"]\nwildcard_limit = "3"\n', "must be a number, found '3'"),
+])
+def test_a_value_of_another_type_is_refused(tmp_path, lines, message):
+    # GECKO refuses the same values: text for true/false or for a number, a number for true/false
+    # and true/false for a number.
+    folder = _write_adapter_folder(tmp_path, MINIMAL_TOML.split("[")[0].replace("sigma", "# sigma") + lines)
+    with pytest.raises(ValidationError, match=re.escape(message)):
+        ModelAdapter.from_folder(folder)
+
+
+def test_a_whole_number_is_accepted_for_a_number(tmp_path):
+    folder = _write_adapter_folder(tmp_path, MINIMAL_TOML.split("[")[0].replace("sigma", "# sigma") + "sigma = 1\n")
+    assert ModelAdapter.from_folder(folder).params.sigma == 1.0

@@ -203,3 +203,52 @@ def test_upgrade_project_reports_every_removed_alias(tmp_path):
     notes = list(report.loc[report["step"] == "script", "note"])
     for name, replacement in REMOVED_ALIASES.items():
         assert any(f"{name} -> {replacement}" in note for note in notes), name
+
+
+def test_upgrade_with_ec_model_and_no_adapter_file_lists_the_steps(tmp_path, capsys):
+    # A GECKO 3 project without model_adapter.toml: --ec-model is not read, the command
+    # lists "adapter: by hand" and "custom kcats: skipped" as it does without the option, and returns 0.
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "customKcats.tsv").write_text(
+        "proteins\tgenes\tgene_name\tkcat\trxns\tnotes\tstoicho\n", encoding="utf-8")
+    assert main(["upgrade", str(tmp_path), "--ec-model", str(tmp_path / "x.yml")]) == 0
+    out = capsys.readouterr().out
+    assert "No model_adapter.toml" in out
+    assert "by hand" in out
+    assert "skipped" in out
+
+
+def test_a_new_project_needs_no_upgrade(tmp_path):
+    # geckopy init writes project_format = 4, so upgrade_project has no step to list.
+    target = tmp_path / "p"
+    assert main(["init", str(target)]) == 0
+    assert ModelAdapter.from_folder(target).params.project_format == 4
+    assert upgrade_project(target).empty
+
+
+def test_a_failed_save_keeps_the_original_ecModel_file(tmp_path, monkeypatch):
+    # models/x.yml has one GECKO 3 protein usage reaction. The save of the upgraded file fails:
+    # x.yml is still where it was with its text, nothing is in legacy/ and no .new file is left.
+    import importlib
+
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "x.yml").write_text("metabolites: prot_pool\n", encoding="utf-8")
+    model = cobra.Model("m")
+    pool, enzyme = cobra.Metabolite("prot_pool"), cobra.Metabolite("prot_P1")
+    usage = cobra.Reaction("usage_prot_P1")
+    model.add_reactions([usage])
+    usage.add_metabolites({enzyme: -1, pool: 1})
+    usage.bounds = (-1000, 0)
+
+    def failing_save(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(importlib.import_module("geckopy.utilities.load_ec_model"), "load_ec_model",
+                        lambda path, *args, **kwargs: model)
+    monkeypatch.setattr(importlib.import_module("geckopy.utilities.save_ec_model"), "save_ec_model", failing_save)
+    with pytest.raises(RuntimeError, match="disk full"):
+        upgrade_project(tmp_path, dry_run=False)
+    assert (models / "x.yml").read_text(encoding="utf-8") == "metabolites: prot_pool\n"
+    assert not (tmp_path / "legacy").exists()
+    assert sorted(p.name for p in models.iterdir()) == ["x.yml"]

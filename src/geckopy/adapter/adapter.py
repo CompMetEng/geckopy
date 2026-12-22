@@ -111,11 +111,12 @@ class ModelAdapter:
 
         The default reads the ``[spontaneous]`` section of the adapter:
         reactions whose name contains ``name_contains``, and those listed
-        in ``file``. Without that section it returns an empty list.
+        in ``file``. An empty ``name_contains`` selects no reaction.
+        Without that section it returns an empty list.
         Override in a subclass for other rules.
         """
         rules = self.params.spontaneous
-        if rules.name_contains is None and rules.file is None:
+        if not rules.name_contains and rules.file is None:
             return []
         listed: set[str] = set()
         if rules.file is not None:
@@ -130,7 +131,7 @@ class ModelAdapter:
         return [
             r.id for r in model.reactions
             if r.id in listed
-            or (rules.name_contains is not None and rules.name_contains in (r.name or ""))
+            or (bool(rules.name_contains) and rules.name_contains in (r.name or ""))
         ]
 
     def get_uniprot_compatible_genes(self, in_genes: list[str]) -> list[str]:

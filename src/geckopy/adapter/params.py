@@ -11,12 +11,39 @@ import math
 from pathlib import Path
 from typing import Any, Literal, Optional, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 
-class KeggParams(BaseModel):
+def _whole_number_to_text(value: Any) -> Any:
+    """A TOML integer given for an identifier (``id = 559292``) is kept as its text."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return value
+
+
+class _Params(BaseModel):
+    """A table of ``model_adapter.toml``: a key that is not known is refused, and so is text
+    for a number or for true/false (``reviewed = "false"``), a number for true/false, and
+    true/false for a number."""
+
     model_config = ConfigDict(extra="forbid")
 
+    @field_validator("*", mode="before")
+    @classmethod
+    def _type_of_the_file(cls, value: Any, info: ValidationInfo) -> Any:
+        annotation = cls.model_fields[info.field_name].annotation
+        types = set(get_args(annotation)) or {annotation}
+        if types & {str, Path}:
+            return value
+        is_bool = isinstance(value, bool)
+        if bool in types and not is_bool and isinstance(value, (str, int, float)):
+            raise ValueError(f"must be true or false, found {value!r}")
+        if types & {int, float} and (is_bool or isinstance(value, str)):
+            raise ValueError(f"must be a number, found {value!r}")
+        return value
+
+
+class KeggParams(_Params):
     id: str = Field(
         default="",
         description='KEGG organism code (e.g. "sce"); empty: KEGG is not used',
@@ -30,10 +57,13 @@ class KeggParams(BaseModel):
         ),
     )
 
+    @field_validator("id", mode="before")
+    @classmethod
+    def id_as_text(cls, value: Any) -> Any:
+        return _whole_number_to_text(value)
 
-class UniprotParams(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
+class UniprotParams(_Params):
     type: Literal["taxonomy", "proteome"] = Field(
         default="taxonomy",
         description="Whether 'id' is a taxonomy ID or a proteome ID",
@@ -54,23 +84,24 @@ class UniprotParams(BaseModel):
         description="Restrict queries to reviewed (Swiss-Prot) entries",
     )
 
+    @field_validator("id", mode="before")
+    @classmethod
+    def id_as_text(cls, value: Any) -> Any:
+        return _whole_number_to_text(value)
 
-class ComplexParams(BaseModel):
-    model_config = ConfigDict(extra="forbid")
 
+class ComplexParams(_Params):
     taxonomic_id: Optional[int] = Field(
         default=None, description="Taxonomy ID for Complex Portal query"
     )
 
 
-class SpontaneousParams(BaseModel):
+class SpontaneousParams(_Params):
     """Which reactions proceed without an enzyme.
 
     Both rules may be given; a reaction is spontaneous if either matches.
     GECKO (MATLAB) reads the same keys, so a project needs no code for this.
     """
-    model_config = ConfigDict(extra="forbid")
-
     name_contains: Optional[str] = Field(
         default=None,
         description="Reactions whose name contains this text are spontaneous.",
@@ -86,13 +117,11 @@ class SpontaneousParams(BaseModel):
     )
 
 
-class MatlabParams(BaseModel):
+class MatlabParams(_Params):
     """Settings that only GECKO (MATLAB) reads; geckopy ignores them.
 
     They let one model_adapter.toml configure both tools.
     """
-    model_config = ConfigDict(extra="forbid")
-
     make_model_anaerobic: Optional[str] = Field(
         default=None,
         description="MATLAB function that constrains the ecModel to anaerobic growth.",
@@ -107,13 +136,11 @@ class MatlabParams(BaseModel):
     )
 
 
-class KcatStageParams(BaseModel):
+class KcatStageParams(_Params):
     """One ``[[kcat_assignment.stage]]``: assigns a kcat to each reaction that is still
     open, from the first listed source with a value (``select``) or from all
     listed sources with a value, weighted by their reliability
     (``combine``)."""
-    model_config = ConfigDict(extra="forbid")
-
     action: Literal["select", "combine"] = Field(default="select", description="What the stage does.")
     sources: list[str] = Field(
         min_length=1,
@@ -132,10 +159,8 @@ class KcatStageParams(BaseModel):
     wildcard_limit: int = Field(default=3, description="Wildcard limit of database_bottom.")
 
 
-class KcatAssignmentParams(BaseModel):
+class KcatAssignmentParams(_Params):
     """How kcats are assigned from the kcat source files (``collect_kcats``)."""
-    model_config = ConfigDict(extra="forbid")
-
     preset: Optional[Literal["brenda_ec_tree", "ec_tree_homologs", "ec_tree_okp", "okp", "gecko_median", "gecko_classic"]] = Field(
         default=None,
         description=(
@@ -158,7 +183,7 @@ class KcatAssignmentParams(BaseModel):
         return self
 
 
-class SourceGroupRule(BaseModel):
+class SourceGroupRule(_Params):
     """One trust-tier entry in ``EvotuneParams.source_groups``.
 
     ``ec.source`` holds the label of the source of a kcat, such as
@@ -168,8 +193,6 @@ class SourceGroupRule(BaseModel):
     ending in ``*`` is a prefix pattern on the origin: ``"okp_*"`` covers
     ``okp_eitlem_kinetics`` and ``okp_kinform_h``.
     """
-    model_config = ConfigDict(extra="forbid")
-
     sources: list[str] = Field(
         description=(
             "ec.source labels belonging to this group; an entry ending in * "
@@ -184,14 +207,12 @@ class SourceGroupRule(BaseModel):
     )
 
 
-class EvotuneParams(BaseModel):
+class EvotuneParams(_Params):
     """Hyperparameters for kcat tuning against experimental data.
 
     A kcat whose source is in no ``source_groups`` entry takes
     ``sigma0_log_default``.
     """
-    model_config = ConfigDict(extra="forbid")
-
     sigma0_log_default: float = Field(
         default=0.5,
         description=(
@@ -271,7 +292,7 @@ class EvotuneParams(BaseModel):
     )
 
 
-class OkpParams(BaseModel):
+class OkpParams(_Params):
     """OpenKineticsPredictor settings (used by kcats_from_okp).
 
     The OKP method is set in ``[kcat_sources.okp] method``.
@@ -280,8 +301,6 @@ class OkpParams(BaseModel):
     function argument, the OKP_API_KEY environment variable, or the file
     ``<path>/data/okpApiKey.txt``.
     """
-    model_config = ConfigDict(extra="forbid")
-
     handle_long_sequences: str = Field(
         default="truncate",
         description="How OKP handles sequences exceeding a method's max length.",
@@ -296,10 +315,8 @@ class OkpParams(BaseModel):
     )
 
 
-class ModelParameters(BaseModel):
+class ModelParameters(_Params):
     """Top-level parameters for an ecModel adapter."""
-    model_config = ConfigDict(extra="forbid")
-
     path: Path = Field(description="Root folder of this ecModel project")
     project_format: Optional[int] = Field(
         default=None,

@@ -12,6 +12,7 @@
 * Let the error of `adapter.get_spontaneous_reactions` reach the caller of `assign_standard_kcat` (was: it was ignored, and the spontaneous reactions got a standard kcat).
 * Raise `ValueError` with the row and column in `load_prot_data` for a cell that is not a number, `NA`, `na`, `NaN`, `#VALUE!` or empty, and mention decimal commas (was: the cell was read as NaN, so a file with decimal commas gave no measured enzyme).
 * Raise `ValueError` in `cmaes_kcat_tuning` and `tune_prior_penalty_weight` when the screen finds no kcat with an effect, and return an empty mask with a warning from `select_tunable_mask` (was: every kcat became tunable).
+* Raise an error when a value in `model_adapter.toml` has the wrong type, such as text for a number or for true/false (was: converted when possible, so `reviewed = "false"` counted as false and `sigma = true` as 1).
 
 ### Fixes
 
@@ -62,6 +63,21 @@
 * Increase only the isozyme row of a light ecModel that sets the enzyme cost of the reaction in `sensitivity_tuning`, and report that row (was: all rows of the reaction were multiplied and the first was reported).
 * Log a warning in `sensitivity_tuning` when a condition has an oxygen flux of 0 and `make_anaerobic` is not given, naming the condition (was: no message).
 * Undo the changes of a condition in `sensitivity_tuning` also for a reaction with a kcat of NaN (was: its stoichiometry stayed changed).
+* Select no reaction as spontaneous for an empty `[spontaneous] name_contains` (was: every reaction).
+* Accept a whole number for `[uniprot] id` and `[kegg] id`, stored as text (was: an error).
+* Run `geckopy upgrade --ec-model` in a project without `model_adapter.toml` (was: `FileNotFoundError`).
+* Write `project_format = 4` in the `model_adapter.toml` of `geckopy init`.
+* Write the upgraded ecModel in `geckopy upgrade --apply` before the original is moved to `legacy` (was: after it, so a failed write left no ecModel in `models`).
+* Correct the docstrings of `calculate_f_factor` (a low f over-constrains the model) and `fit_sigma` (the sigma it selects on a growth plateau).
+
+### Tutorials
+
+* Use the yeast-GEM of its `develop` branch (commit `9ddc715`, to be released as 9.2.0) in `tutorials/full_ecModel`.
+* Take the anaerobic conditions of `tutorials/full_ecModel` from `data/conditions/anaerobic.yml`, the condition file of yeast-GEM (was: a list of changes in `code/anaerobic.py`).
+* Give the custom kcats of `tutorials/full_ecModel` in `data/kcats/custom.tsv`, the file of the GECKO tutorial, with the curated kcat of `r_0079` (was: `data/customKcats.tsv`, which `assign_kcats` does not read, and a step that set the kcat of `r_0079`).
+* Block both directions of the reactions that the anaerobic condition closes (was: only the forward one, so the `_REV` reaction could still carry flux).
+* Relax the enzyme concentrations of `tutorials/full_ecModel` with `relax_enz_concs`, to the growth rate of the conventional GEM (was: `flexibilize_enz_concs` to the measured growth rate).
+* Move the DLKcat predictions of `tutorials/full_ecModel` to the reactions of the current yeast-GEM.
 
 ## 4.0.0b3 (2026-11-23)
 

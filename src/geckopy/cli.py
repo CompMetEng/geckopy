@@ -130,8 +130,12 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 
     ec_model = None
     if args.ec_model:
-        adapter = ModelAdapter.from_folder(args.folder)
-        ec_model = load_ec_model(Path(args.ec_model).resolve(), adapter=adapter)
+        if (Path(args.folder) / "model_adapter.toml").is_file():
+            adapter = ModelAdapter.from_folder(args.folder)
+            ec_model = load_ec_model(Path(args.ec_model).resolve(), adapter=adapter)
+        else:
+            print(f"No model_adapter.toml in {args.folder}: --ec-model is not read, so the steps that "
+                  "need the ecModel are listed and skipped.")
     report = upgrade_project(args.folder, dry_run=not args.apply, ec_model=ec_model)
     if report.empty:
         print(f"{args.folder} has the current GECKO 4 layout.")
@@ -231,7 +235,8 @@ def main(argv: list[str] | None = None) -> int:
     upgrade_parser.add_argument("folder", help="Project folder")
     upgrade_parser.add_argument("--apply", action="store_true", help="Carry out the steps")
     upgrade_parser.add_argument(
-        "--ec-model", help="The full ecModel (YAML) the custom kcats and stored predictions are for",
+        "--ec-model", help="The full ecModel (YAML) the custom kcats and stored predictions are for; "
+        "read only when the folder has a model_adapter.toml",
     )
     upgrade_parser.set_defaults(func=cmd_upgrade)
 

@@ -436,3 +436,19 @@ def test_set_prot_pool_size_is_idempotent(tmp_path):
     bound1 = set_prot_pool_size(ec_model, p_tot=0.3, f=0.4, sigma=0.5)
     bound2 = set_prot_pool_size(ec_model, p_tot=0.3, f=0.4, sigma=0.5)
     assert bound1 == bound2
+
+
+@pytest.mark.parametrize("values", [
+    {"p_tot": -0.5}, {"f": float("nan")}, {"sigma": -1.0}, {"p_tot": float("inf"), "f": 0.0},
+])
+def test_set_prot_pool_size_refuses_negative_and_nan(tmp_path, values):
+    model = _tiny_ec_model_with_pool(tmp_path)
+    before = model.reactions.prot_pool_exchange.upper_bound
+    with pytest.raises(ValueError, match="0 or higher"):
+        set_prot_pool_size(model, **values)
+    assert model.reactions.prot_pool_exchange.upper_bound == before
+
+
+def test_set_prot_pool_size_accepts_infinity(tmp_path):
+    model = _tiny_ec_model_with_pool(tmp_path)
+    assert set_prot_pool_size(model, p_tot=float("inf")) == float("inf")

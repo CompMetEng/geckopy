@@ -248,3 +248,17 @@ def test_prior_lower_bound_above_the_new_upper_bound_is_reset():
     constrain_enz_concs(model)
     assert rxn.bounds == (0.0, 0.01)
     assert rxn.metabolites[pool] == -1.0
+
+
+def test_functions_that_need_usage_reactions_refuse_a_light_model():
+    from geckopy.limit_proteins import flexibilize_enz_concs, get_conc_control_coeffs, relax_enz_concs
+
+    model = EcModel("light")
+    model.ec.gecko_light = True
+    for call in (
+        lambda: relax_enz_concs(model, exp_growth=1.0, bio_rxn="R1"),
+        lambda: flexibilize_enz_concs(model, exp_growth=1.0, bio_rxn="R1"),
+        lambda: get_conc_control_coeffs(model),
+    ):
+        with pytest.raises(NotImplementedError, match="light"):
+            call()

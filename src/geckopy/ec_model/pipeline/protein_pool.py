@@ -297,8 +297,9 @@ def set_prot_pool_size(
     Raises
     ------
     ValueError
-        If the model has no adapter and any argument is None, or if
-        ``prot_pool_exchange`` is not in the model.
+        If the model has no adapter and any argument is None, if ``p_tot``,
+        ``f`` or ``sigma`` is negative or NaN, or if ``prot_pool_exchange``
+        is not in the model. An infinite ``p_tot`` removes the limit.
     """
     if p_tot is None or f is None or sigma is None:
         from ...adapter import resolve_adapter
@@ -314,6 +315,11 @@ def set_prot_pool_size(
             f = params.f
         if sigma is None:
             sigma = params.sigma
+    if not (p_tot >= 0 and f >= 0 and sigma >= 0 and p_tot * f * sigma >= 0):
+        raise ValueError(
+            f"p_tot ({p_tot}), f ({f}) and sigma ({sigma}) must each be 0 or higher, "
+            "and an infinite value cannot be combined with 0."
+        )
 
     if POOL_EXCHANGE_ID not in {r.id for r in model.reactions}:
         raise ValueError(

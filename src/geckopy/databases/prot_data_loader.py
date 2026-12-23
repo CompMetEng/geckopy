@@ -84,7 +84,8 @@ def load_prot_data(
         re-filter (matching MATLAB).
     repl_per_cond
         Number of replicates per condition. The total of these must
-        equal the number of replicate columns in the file.
+        equal the number of replicate columns in the file, or of columns
+        of the abundances of a ``ProtData``.
     filter_data
         Whether to apply the filtering pipeline. When False, every
         other parameter except ``zeros_as_measured`` is unused.
@@ -129,7 +130,8 @@ def load_prot_data(
         If a path is given that does not exist.
     ValueError
         If ``repl_per_cond`` is empty, the file has no replicate
-        columns, or the column count does not match.
+        columns, or the column count of the file or ``ProtData`` does not
+        match.
     """
     if not repl_per_cond:
         raise ValueError("repl_per_cond must be non-empty.")
@@ -187,6 +189,11 @@ def _load_raw(
         if source.abundances.ndim != 2:
             raise ValueError(
                 "Re-filtering requires source.abundances to be 2-D."
+            )
+        if source.abundances.shape[1] != total_replicates:
+            raise ValueError(
+                f"source.abundances has {source.abundances.shape[1]} column(s) but "
+                f"repl_per_cond sums to {total_replicates}."
             )
         return list(source.uniprot_ids), np.array(source.abundances, dtype=float)
 

@@ -336,3 +336,12 @@ def test_per_complex_records_the_count_on_the_first_subunit_above_zero(tmp_path)
     assert list(result.frequence) == [1]
     assert not np.isnan(result.ratio_incr).any()
     assert model.reactions.usage_prot_X1.upper_bound == 1000.0
+
+
+def test_small_concentrations_that_change_are_reported():
+    # A and B of 50 kDa with 1e-4 and 4e-4 mg/gDCW are both set to 2.5e-4
+    model = _ec_only([1e-4, 4e-4] + [np.nan] * 7, {"R1": {"A": 1, "B": 1}})
+    model.ec.mw[:] = 5e4
+    result = level_complex_concs(model)
+    np.testing.assert_allclose(model.ec.concs[:2], 2.5e-4)
+    assert sorted(result.adjusted) == ["A", "B"]

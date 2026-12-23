@@ -94,7 +94,11 @@ def relax_proteomics_greedy(
         (so the caller can restore if desired); ``trace`` records
         each step; ``final_growth`` is the objective value reached
         at the last iteration attempted; ``converged`` is True iff
-        ``final_growth >= minimal_growth``.
+        ``final_growth >= minimal_growth``. A model without an optimal
+        solution has no shadow prices to rank the enzymes by: a warning is
+        logged, no enzyme is relaxed, ``final_growth`` is ``-inf`` and
+        ``converged`` is False. ``relax_enz_concs`` also relaxes the
+        enzymes of such a model.
 
     Ported from the legacy geckopy package (Carrasco et al., 2023,
     https://doi.org/10.1128/spectrum.01705-23),
@@ -131,6 +135,8 @@ def _relax_greedy(
                 relaxed=relaxed, trace=trace,
                 final_growth=float(growth), converged=True,
             )
+        if np.isneginf(growth):
+            break
         if not candidates:
             logger.warning("No more candidates to relax; stopping")
             return GreedyRelaxResult(
@@ -169,8 +175,15 @@ def _relax_greedy(
             relaxed=relaxed, trace=trace,
             final_growth=float(growth), converged=True,
         )
-    if not candidates:
-        logger.warning("No more candidates to relax; stopping")
+    no_solution = np.isneginf(growth)
+    if no_solution or not candidates:
+        logger.warning(
+            "relax_proteomics_greedy: the model has no optimal solution, so there are no "
+            "shadow prices to rank the enzymes by. Check the enzyme concentration and "
+            "exchange constraints, or use relax_enz_concs, which also relaxes the enzymes "
+            "of a model without a solution."
+            if no_solution else "No more candidates to relax; stopping"
+        )
         return GreedyRelaxResult(
             relaxed=relaxed, trace=trace,
             final_growth=float(growth), converged=False,

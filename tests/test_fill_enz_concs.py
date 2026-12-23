@@ -227,3 +227,11 @@ def test_different_measured_values_keep_the_last_row_and_warn(caplog):
         fill_enz_concs(model, _prot_data([("P1", 5.0), ("P1", 6.0)]))
     np.testing.assert_array_equal(model.ec.concs, [6.0, np.nan])
     assert "different measured values for P1" in caplog.text
+
+
+def test_no_matching_protein_warns(caplog):
+    model = _ec_model(["P12345", "Q67890"])
+    with caplog.at_level("WARNING"):
+        fill_enz_concs(model, _prot_data([("P12345-2", 5.0), ("Q67890;P12345", 6.0)]))
+    assert np.isnan(model.ec.concs).all()
+    assert "P12345-2" in caplog.text

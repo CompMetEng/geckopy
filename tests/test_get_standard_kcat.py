@@ -691,3 +691,63 @@ def test_an_earlier_standard_row_is_removed_without_a_dense_matrix(tmp_path, mon
         monkeypatch.setattr(getattr(sparse, name), "toarray", no_dense)
     assign_standard_kcat(model, _uniprot([100.0]))
     assert len(model.ec.rxns) == rows
+
+
+def test_a_row_without_an_enzyme_gets_the_standard_pseudoenzyme(tmp_path):
+    """A reaction whose genes are all missing from the enzyme data keeps a row
+    without an enzyme; it gets the standard pseudoenzyme and keeps one row."""
+    adapter = _adapter(tmp_path)
+    model = _build_model_with_pool(
+        adapter,
+        [
+            ("r1", [("A", -1.0, "alpha", "c"), ("B", 1.0, "beta", "c")], "g_unknown"),
+            ("r2", [("B", -1.0, "beta", "c"), ("C", 1.0, "gamma", "c")], "g0"),
+        ],
+        ec_rxns=["r1", "r2"],
+        ec_kcats=[0.0, 10.0],
+        ec_genes=["g0"],
+        ec_enzymes=["P000"],
+        ec_mws=[100.0],
+        rxn_to_ec_genes=[[], [0]],
+    )
+    assign_standard_kcat(model, _uniprot([100.0, 200.0]))
+
+    rows = [i for i, r in enumerate(model.ec.rxns) if r == "r1"]
+    assert len(rows) == 1
+    row = rows[0]
+    enzymes = [
+        model.ec.enzymes[j]
+        for j in model.ec.rxn_enz_mat[row].indices
+        if model.ec.rxn_enz_mat[row, j] != 0
+    ]
+    assert enzymes == ["standard"]
+    assert model.ec.kcat[row] == pytest.approx(10.0)
+
+
+def test_a_row_without_an_enzyme_of_an_ignored_reaction_keeps_its_source(tmp_path):
+    """A spontaneous reaction is kept out of the standard pseudoenzyme, so its
+    row without an enzyme keeps its kcat and its empty source."""
+    adapter = _adapter(tmp_path)
+    model = _build_model_with_pool(
+        adapter,
+        [
+            ("r1", [("A", -1.0, "alpha", "c"), ("B", 1.0, "beta", "c")], "g_unknown"),
+            ("r2", [("B", -1.0, "beta", "c"), ("C", 1.0, "gamma", "c")], "g0"),
+        ],
+        ec_rxns=["r1", "r2"],
+        ec_kcats=[0.0, 10.0],
+        ec_genes=["g0"],
+        ec_enzymes=["P000"],
+        ec_mws=[100.0],
+        rxn_to_ec_genes=[[], [0]],
+    )
+
+    adapter.get_spontaneous_reactions = lambda model_: ["r1"]
+    assign_standard_kcat(model, _uniprot([100.0, 200.0]), adapter=adapter)
+
+    rows = [i for i, r in enumerate(model.ec.rxns) if r == "r1"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert model.ec.rxn_enz_mat[row].nnz == 0
+    assert model.ec.kcat[row] == 0.0
+    assert model.ec.source[row] == ""

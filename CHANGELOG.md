@@ -33,6 +33,13 @@
 
 ### Fixes
 
+* Maximise the objective in `ec_fseof` and `sensitivity_tuning`, whatever direction the objective of the model has (was: a model whose objective direction is `min` minimised growth and the target, so `ec_fseof` raised "no range to scan" or scanned from a wrong floor, and the tuning ended after one step).
+* Take one identifier as a string for `zero_flux` and `prot_to_ignore` of `sensitivity_tuning` (was: the string was read as a list of its characters, so the reaction or protein was not found).
+* Find the name of a row of a gecko-light model under its base reaction in `annotate_from_model` (was: the `001_` prefix was kept, so every name of such a model was empty).
+* Count the tied copies of an isozyme group once in `n_selected` of `sweep_tunable_mask_size`, as its documented number of free parameters (was: every row of the group).
+* Write the stoichiometry of the tunable rows whose kcat differs from the one the model holds in `screen_kcat_leverage` and `cmaes_kcat_tuning` (was: of every tunable row, for every candidate).
+* Read the enzymes of a tuned reaction from the rows of `ec.rxn_enz_mat` in `sensitivity_tuning` (was: the whole matrix was made dense).
+* Name the column of `fluxData.tsv` that holds the oxygen flux in the docstring of `condition` of `sensitivity_tuning`.
 * Keep the usage reaction of a shared enzyme and its rule `G2` in `get_subset_ec_model` while one of its genes remains, and remove the enzyme when all its genes go (was: the usage rule held the first gene only, so the usage reaction went with that gene and `prot_<accession>` stayed without one).
 * List an enzyme with several genes once in `enzyme_usage` (was: once for each gene).
 * Remove the row of a light isozyme in `get_subset_ec_model` when its isozyme needs a removed gene, also for a gene without an enzyme (was: only the rows of a removed enzyme).
@@ -310,6 +317,7 @@ First release on PyPI. The numbering is aligned with GECKO (MATLAB).
 * Stop `make_ec_model` from splitting exchange reactions in the irreversibility stage, as `makeEcModel.m`.
 * Write `ec.source = "setKcatForReactions"` in `set_kcat_for_reactions` (was: `"manual"`).
 * Depend on the PyPI release `raven-toolbox>=3.0.0b1` (was: a `git+...@develop` pin).
+* Raise `ValueError` in `sensitivity_tuning` for a `prot_to_ignore` protein that no reaction of a gecko-light model uses, as a full ecModel does (was: the protein was ignored).
 
 ### Evotune and assignment review
 

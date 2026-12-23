@@ -7,6 +7,7 @@ convention of one fixture builder per file).
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import sparse
 
@@ -330,3 +331,25 @@ def test_sweep_uses_rmse_trace_minimum_not_last_entry(tmp_path, monkeypatch):
     )
 
     assert points[0].rmse == (0.71934,)
+
+
+def test_n_selected_counts_a_tie_group_once(tmp_path):
+    """n_selected is the number of free parameters, so the tied copies of an isozyme
+    group count as one."""
+    adapter = _adapter(tmp_path)
+    model = _build_toy(adapter)
+    params = EvotuneParams(source_groups=GROUPS, max_generations=2, rmse_threshold=1e-6)
+    screen = pd.DataFrame({
+        "rxn_id": ["R_glc"],
+        "n_isozymes": [2],
+        "source_group": ["brenda"],
+        "leverage": [1.0],
+        "leverage_share": [1.0],
+        "cum_leverage_share": [1.0],
+        "_positions": [(0, 1)],
+    })
+    points = sweep_tunable_mask_size(
+        model, adapter=adapter, params=params, experiment_data=_experiment_data(),
+        screen=screen, target_impact_shares=[1.0], seeds=[0], n_proc=1, verbose=False,
+    )
+    assert [p.n_selected for p in points] == [1]

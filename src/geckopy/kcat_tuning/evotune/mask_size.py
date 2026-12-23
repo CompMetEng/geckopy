@@ -180,7 +180,12 @@ def sweep_tunable_mask_size(
     points = []
     for share in sorted(target_impact_shares):
         mask = select_tunable_mask(model, screen, target_impact_share=share)
-        n_selected = int(mask.sum())
+        # Free parameters: the screen groups the mask covers, so the tied
+        # copies of an isozyme group count once.
+        n_selected = sum(
+            1 for positions in screen["_positions"]
+            if len(positions) and mask[list(positions)].any()
+        )
         rmses = []
         for seed in seeds:
             run_model = model.copy()

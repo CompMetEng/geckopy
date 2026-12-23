@@ -532,3 +532,14 @@ def test_essentiality_of_a_light_model_is_determined(tmp_path, caplog):
     genes = result.gene_targets.set_index("gene")
     assert genes.loc["g_BIO", "essentiality"] == "essential"
     assert genes.loc["g_PROD", "essentiality"] == "essential"
+
+
+def test_a_model_that_minimises_is_scanned_the_same_way(tmp_path):
+    """The scan maximises growth and the target whatever direction the objective of the
+    model has, so a model whose objective direction is min gives the same result."""
+    maximising = ec_fseof(_build_fseof_model(_adapter(tmp_path)), "EX_PROD", n_steps=6)
+    model = _build_fseof_model(_adapter(tmp_path))
+    model.objective_direction = "min"
+    minimising = ec_fseof(model, "EX_PROD", n_steps=6)
+    assert minimising.enforced == pytest.approx(maximising.enforced)
+    pd.testing.assert_frame_equal(minimising.targets, maximising.targets)

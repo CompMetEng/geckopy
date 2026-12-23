@@ -970,7 +970,8 @@ def _score_kcat_vector(
     """Score one kcat vector against ``model`` (mutated in place).
 
     Writes the candidate kcat vector into ``model.ec.kcat`` and
-    rewrites just the tunable rows' stoichiometry via
+    rewrites the stoichiometry of the tunable rows whose kcat differs
+    from the one the model holds, via
     ``apply_kcat_constraints(update_rxns=...)`` -- no per-candidate
     ``EcModel.copy()`` (prohibitively expensive: ~225x an FBA solve on
     a real-scale model). Called directly (looped in-process) for the
@@ -979,9 +980,16 @@ def _score_kcat_vector(
     path -- either way, ``model`` is one persistent object reused
     across every candidate it's asked to score.
     """
+    held = np.asarray(model.ec.kcat, dtype=float)[tunable_idx]
+    candidate = np.asarray(kcat_vec, dtype=float)
+    changed = np.flatnonzero(
+        (held != candidate) & ~(np.isnan(held) & np.isnan(candidate))
+    )
     model.ec.kcat[tunable_idx] = kcat_vec
-    if ec_rxn_ids_tunable:
-        apply_kcat_constraints(model, update_rxns=ec_rxn_ids_tunable)
+    if ec_rxn_ids_tunable and changed.size:
+        apply_kcat_constraints(
+            model, update_rxns=[ec_rxn_ids_tunable[int(i)] for i in changed],
+        )
     _reset_solver_basis(model)
 
     # The conditions are simulated by maximising growth: the growth reaction is the

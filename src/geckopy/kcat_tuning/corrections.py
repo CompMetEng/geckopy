@@ -21,10 +21,6 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-# Isozyme copies of one reaction are stored as separate ec rows with a
-# suffix; the underlying reaction has the name.
-_ISOZYME_SUFFIX = "_EXP_"
-
 
 @dataclass(frozen=True)
 class Correction:
@@ -145,9 +141,12 @@ def annotate_from_model(model, rxn_ids: Sequence[str]) -> dict[str, list[str]]:
     """Names, EC codes and sources for ``rxn_ids``, read off an ecModel.
 
     An isozyme copy has a ``_EXP_n`` suffix that the underlying
-    reaction does not, so the name is looked up under the stripped id.
+    reaction does not, and a row of a gecko-light model has a ``001_``
+    prefix, so the name is looked up under the base reaction id
+    (:func:`~geckopy.kcat_tuning.evotune.tying.base_reaction`).
     Anything absent is reported as ``""``.
     """
+    from .evotune.tying import base_reaction
     ec = model.ec
     by_id = {r: i for i, r in enumerate(ec.rxns)}
     names, ec_codes, sources = [], [], []
@@ -155,7 +154,7 @@ def annotate_from_model(model, rxn_ids: Sequence[str]) -> dict[str, list[str]]:
         i = by_id.get(rxn_id)
         ec_codes.append("" if i is None or ec.eccodes is None else str(ec.eccodes[i]))
         sources.append("" if i is None or ec.source is None else str(ec.source[i]))
-        base = rxn_id.split(_ISOZYME_SUFFIX)[0]
+        base = base_reaction(rxn_id)
         try:
             names.append(model.reactions.get_by_id(base).name or "")
         except (KeyError, AttributeError):

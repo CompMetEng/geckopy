@@ -5,6 +5,7 @@ from pathlib import Path
 
 import cobra
 import numpy as np
+import pandas as pd
 import pytest
 from scipy import sparse
 
@@ -654,3 +655,51 @@ def test_condition_changes_of_a_reaction_with_nan_kcat_are_undone(tmp_path):
         model, condition=0, experiment_data=data, change_protein_biomass=change, flag=False, verbose=False,
     )
     assert {m.id: c for m, c in model.reactions.RB.metabolites.items()} == before
+
+
+def test_one_identifier_as_a_string(tmp_path):
+    """zero_flux and prot_to_ignore take one identifier as a string."""
+    adapter = _adapter(tmp_path, gr_exp=300.0)
+    by_list = sensitivity_tuning(
+        _with_bypass(_build_toy(adapter)), zero_flux=["RB"], prot_to_ignore=["E"],
+        flag=False, verbose=False,
+    )
+    by_string = sensitivity_tuning(
+        _with_bypass(_build_toy(adapter)), zero_flux="RB", prot_to_ignore="E",
+        flag=False, verbose=False,
+    )
+    assert by_string.rxns == by_list.rxns
+    pd.testing.assert_frame_equal(by_string.constraints, by_list.constraints)
+
+
+def test_prot_to_ignore_names_a_protein_that_is_not_used(tmp_path):
+    """A protein that no reaction of the model uses is an error in the full and in the
+    light model."""
+    with pytest.raises(ValueError, match="P99999"):
+        sensitivity_tuning(
+            _build_toy(_adapter(tmp_path, gr_exp=300.0)), prot_to_ignore=["P99999"],
+            flag=False, verbose=False,
+        )
+    with pytest.raises(ValueError, match="P99999"):
+        sensitivity_tuning(
+            _light_toy(_adapter(tmp_path)), desired_growth_rate=500.0,
+            prot_to_ignore=["P99999"], flag=False, verbose=False,
+        )
+
+
+def test_the_enzymes_of_the_result_are_read_from_the_sparse_matrix(tmp_path, monkeypatch):
+    """The enzymes of the tuned reactions are read column by column, so a matrix of
+    several rows is never made dense."""
+    model = _light_toy(_adapter(tmp_path))
+    original = sparse.csr_matrix.toarray
+
+    def guard(self, *args, **kwargs):
+        if self.shape[0] > 1:
+            raise AssertionError("a matrix of several rows was made dense")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(sparse.csr_matrix, "toarray", guard)
+    result = sensitivity_tuning(
+        model, desired_growth_rate=500.0, fold_change=10.0, flag=False, verbose=False,
+    )
+    assert result.enzymes == ["E2"]

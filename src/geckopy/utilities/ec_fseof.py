@@ -238,6 +238,7 @@ def _gene_targets(
         target.bounds = (last_level, last_level)
         model.reactions.get_by_id(bio_rxn_id).lower_bound = 0.0
         model.objective = bio_rxn_id
+        model.objective_direction = "max"
         for gene in model.genes:
             if gene.id not in target_genes:
                 continue
@@ -284,6 +285,7 @@ def _check_cs_consistency(
     cs_rxn_obj = model.reactions.get_by_id(cs_rxn_id)
     with model:
         model.objective = bio_rxn_id
+        model.objective_direction = "max"
         sol = optimize_model(model)
         if sol.status != "optimal":
             return
@@ -309,6 +311,7 @@ def _biomass_optimal_target_flux(
     """
     with model:
         model.objective = bio_rxn_id
+        model.objective_direction = "max"
         sol = optimize_model(model)
         if sol.status != "optimal":
             return 0.0
@@ -320,6 +323,7 @@ def _scan_ceiling(model: "EcModel", prod_target_rxn_id: str, max_fraction: float
     ``max_fraction`` of the target flux in the pFBA solution that maximises the target."""
     with model:
         model.objective = prod_target_rxn_id
+        model.objective_direction = "max"
         try:
             flux = pfba(model, fraction_of_optimum=_PFBA_FRACTION).fluxes[prod_target_rxn_id]
         except OptimizationError:

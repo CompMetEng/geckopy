@@ -641,3 +641,37 @@ def test_cmaes_tuning_restores_the_model_when_the_scoring_raises(tmp_path, monke
             experiment_data=_experiment_data(), n_proc=1, seed=0, verbose=False,
         )
     _assert_model_is_as_built(model, before)
+
+
+def test_a_candidate_writes_only_the_rows_whose_kcat_changes(tmp_path, monkeypatch):
+    """A candidate rewrites the stoichiometry of the tunable rows whose kcat differs from
+    the one the model holds, and of no other row."""
+    import geckopy.kcat_tuning.evotune.tuning as tuning_module
+    from geckopy.kcat_tuning.evotune.tuning import _score_kcat_vector, _tunable_context
+
+    adapter = _adapter(tmp_path)
+    model = _build_toy(adapter)
+    experiment_data = _experiment_data()
+    params = EvotuneParams(source_groups=GROUPS)
+    tunable_idx, ec_rxn_ids, kcat0, _, _, carbon_weights, _ = _tunable_context(
+        model, params, experiment_data, "biomass", None,
+    )
+    assert len(ec_rxn_ids) == 2
+    original = tuning_module.apply_kcat_constraints
+    written: list[list[str]] = []
+
+    def record(model, update_rxns=None, **kwargs):
+        written.append(list(update_rxns) if update_rxns is not None else [])
+        return original(model, update_rxns=update_rxns, **kwargs)
+
+    monkeypatch.setattr(tuning_module, "apply_kcat_constraints", record)
+    score = lambda vector: _score_kcat_vector(  # noqa: E731
+        model, tunable_idx, ec_rxn_ids, experiment_data, carbon_weights, "biomass", vector,
+        make_anaerobic=None, change_protein_biomass=None,
+    )
+    score(kcat0)
+    assert written == []  # the model already holds these kcats
+    candidate = kcat0.copy()
+    candidate[0] = candidate[0] * 2.0
+    score(candidate)
+    assert written == [[ec_rxn_ids[0]]]

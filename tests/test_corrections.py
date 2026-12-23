@@ -125,3 +125,21 @@ def test_annotations_strip_the_isozyme_suffix_to_find_the_name():
 def test_annotations_report_unknown_ids_as_blank():
     got = annotate_from_model(_FakeModel(), ["r_absent"])
     assert got == {"names": [""], "ec_codes": [""], "sources": [""]}
+
+
+class _FakeLightEc:
+    rxns = ["001_r_1", "002_r_1"]
+    eccodes = ["1.1.1.1", "1.1.1.1"]
+    source = ["brenda", "brenda"]
+
+
+class _FakeLightModel:
+    ec = _FakeLightEc()
+    reactions = _FakeReactions({"r_1": "alcohol dehydrogenase"})
+
+
+def test_annotations_strip_the_light_prefix_to_find_the_name():
+    got = annotate_from_model(_FakeLightModel(), ["001_r_1", "002_r_1"])
+
+    # A row of a gecko-light model carries the isozyme number as a prefix.
+    assert got["names"] == ["alcohol dehydrogenase", "alcohol dehydrogenase"]

@@ -28,7 +28,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Mapping, Optional, Sequence, Union
 
 import numpy as np
 
@@ -159,7 +159,7 @@ def sensitivity_tuning(
     make_anaerobic: Optional[Callable[["EcModel"], None]] = None,
     change_protein_biomass: Optional[Callable[["EcModel", float], None]] = None,
     fold_change: float = 10.0,
-    prot_to_ignore: Optional[list[str]] = None,
+    prot_to_ignore: Optional[Union[str, Sequence[str]]] = None,
     max_iterations: int = 1000,
     bio_rxn: Optional[str] = None,
     verbose: bool = True,
@@ -221,8 +221,8 @@ def sensitivity_tuning(
         IDs of reactions whose flux is bound to zero in both directions while
         tuning, for example ``["EX_etoh"]`` for no ethanol production. A
         reaction that the ecModel has split into ``_REV`` or ``_EXP_`` reactions
-        is bound in all of them. ``None`` and ``[]`` apply no zero-flux bounds,
-        also with ``condition``. To use the reactions of ``zeroFlux.tsv``, pass
+        is bound in all of them. One reaction may be given as a string.
+        ``None`` and ``[]`` apply no zero-flux bounds, also with ``condition``. To use the reactions of ``zeroFlux.tsv``, pass
         ``experiment_data.zero_flux``.
     max_flux
         Upper bounds of fluxes while tuning, as a mapping from reaction ID to
@@ -236,7 +236,10 @@ def sensitivity_tuning(
         applied if the measured oxygen flux is 0, ``change_protein_biomass`` is
         applied if the protein content is measured, and each other measured
         exchange flux of 0 or more (below 1000) is an upper bound, increased by
-        ``bound_tolerance``. A condition with an oxygen flux of 0 logs a warning when
+        ``bound_tolerance``. The oxygen flux is the column of ``fluxData.tsv``
+        whose metabolite is named ``oxygen``, as ``simulate_conditions`` reads
+        it; a column named otherwise (``O2``) is one more measured exchange
+        flux. A condition with an oxygen flux of 0 logs a warning when
         ``make_anaerobic`` is not given: the condition is then simulated with oxygen.
     experiment_data
         :class:`~raven_toolbox.experiments.ExperimentData` of the measured
@@ -255,9 +258,9 @@ def sensitivity_tuning(
         Per-iteration kcat multiplier.
     prot_to_ignore
         UniProt IDs whose usage rxns are excluded from being selected
-        as the limiting enzyme, matched without regard to case. An ID with
-        no usage reaction raises ``ValueError`` on a full model; on a
-        gecko-light model it is ignored.
+        as the limiting enzyme, matched without regard to case. One ID may
+        be given as a string. An ID that no reaction of the model uses
+        raises ``ValueError``.
     max_iterations
         Hard cap on tuning iterations (``sensitivityTuning.m`` has none). A
         backstop against a target growth rate that is unreachable by
@@ -299,17 +302,23 @@ def sensitivity_tuning(
     ValueError
         If the initial LP is infeasible, if ``desired_growth_rate`` is
         needed but no adapter / value is available, or if a
-        ``prot_to_ignore`` ID has no usage reaction (full model).
+        ``prot_to_ignore`` ID is used by no reaction of the model.
     """
     constrained = zero_flux is not None or max_flux is not None or condition is not None
-    if prot_to_ignore is None:
-        prot_to_ignore = []
+    if isinstance(zero_flux, str):
+        zero_flux = [zero_flux]
+    prot_ids: list[str] = (
+        [] if prot_to_ignore is None else
+        [prot_to_ignore] if isinstance(prot_to_ignore, str) else
+        list(prot_to_ignore)
+    )
     bio_rxn_id = bio_rxn
     if bio_rxn_id is None and model.adapter is not None:
         bio_rxn_id = model.adapter.params.bio_rxn
     with restore_on_error(model, objective=True):
         if bio_rxn_id:
             model.objective = bio_rxn_id
+            model.objective_direction = "max"
 
         def resolve(target: Optional[float]) -> float:
             if target is not None:
@@ -322,7 +331,7 @@ def sensitivity_tuning(
             ))
 
         loop_args = dict(
-            fold_change=fold_change, prot_to_ignore=prot_to_ignore,
+            fold_change=fold_change, prot_to_ignore=prot_ids,
             max_iterations=max_iterations, verbose=verbose, constrained=constrained,
         )
         if not constrained:
@@ -754,17 +763,26 @@ def _light_rxns_of_enzymes(
     model: "EcModel", prot_to_ignore: list[str],
 ) -> set[str]:
     """Cobra reaction ids that any of the ``prot_to_ignore`` enzymes catalyse
-    (gecko-light), matched without regard to case; unknown IDs are ignored."""
+    (gecko-light), matched without regard to case; an ID that catalyses no
+    reaction raises, as it does on a full model."""
     ignore: set[str] = set()
     if not prot_to_ignore:
         return ignore
     mat = model.ec.rxn_enz_mat.tocsc()
-    wanted = {p.lower() for p in prot_to_ignore}
+    by_enzyme: dict[str, list[int]] = {}
     for j, enzyme in enumerate(model.ec.enzymes):
-        if enzyme.lower() not in wanted:
-            continue
-        for row in mat[:, j].nonzero()[0]:
-            ignore.add(split_light_rxn_id(model.ec.rxns[int(row)])[1])
+        by_enzyme.setdefault(enzyme.lower(), []).append(j)
+    for prot in prot_to_ignore:
+        rows = [
+            int(row) for j in by_enzyme.get(prot.lower(), [])
+            for row in mat[:, j].nonzero()[0]
+        ]
+        if not rows:
+            raise ValueError(
+                f"prot_to_ignore: no reaction of protein {prot!r}."
+            )
+        for row in rows:
+            ignore.add(split_light_rxn_id(model.ec.rxns[row])[1])
     return ignore
 
 
@@ -828,9 +846,10 @@ def _build_result(
     sources = [input_source[i] for i in ec_indices]
 
     enzymes: list[str] = []
-    rxn_enz_dense = model.ec.rxn_enz_mat.toarray()
+    rxn_enz = model.ec.rxn_enz_mat.tocsr()
     for i in ec_indices:
-        enz_idxs = np.where(rxn_enz_dense[i] != 0)[0]
+        row = rxn_enz.getrow(i)
+        enz_idxs = sorted(int(j) for j in row.indices[row.data != 0])
         enzymes.append(";".join(model.ec.enzymes[j] for j in enz_idxs))
 
     return TunedKcatsResult(

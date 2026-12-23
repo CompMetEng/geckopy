@@ -39,7 +39,7 @@ def remove_standard_kcat(model: "EcModel") -> None:
 
     1. Reactions in ``ec.rxns`` whose row in ``rxn_enz_mat`` points to
        the "standard" pseudoenzyme are dropped from all per-reaction
-       ec fields.
+       ec fields, also when their kcat has a tuning status.
     2. The "standard" entry is dropped from all per-enzyme ec fields,
        and its column is removed from ``rxn_enz_mat``.
     3. Remaining ec.rxns rows whose ``source`` has the origin ``standard``

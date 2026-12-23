@@ -29,6 +29,7 @@
 * Raise a `ValueError` in `kcats_from_homologs` for a `k` that is not a finite whole number of 1 or higher, `True` and `inf` included (was: `k` 0 gave a kcat of NaN, a negative `k` left the least identical homologs out, `True` counted as 1, and a fractional or infinite `k` stopped with a `TypeError` of the slice).
 * Raise a `ValueError` in `write_dlkcat_input` when none of the enzyme and substrate pairs has a protein sequence (was: the rows were written with an empty sequence, which DLKcat cannot use).
 * Raise a `ValueError` in `kcats_from_ec_tree` for a name in `ec_rxns` that is not in `ec.rxns` (was: the name was ignored).
+* Raise a `ValueError` in `review_assignment` for an `include` name other than `standard-fallback` and `tied-isozymes` (was: the name had no effect).
 
 ### Fixes
 
@@ -102,6 +103,13 @@
 * Count the reactions of the `ec_rxns` parameter that `kcats_from_brenda` writes in the source file without repeats (was: the length of `ec_rxns`, so a reaction named twice counted twice).
 * Use the number of reactions in `data/DLKcat_run.txt` only for the output of that run (was: also for a `data/DLKcat.tsv` that replaced it, so a full file was recorded as one for some of the reactions).
 * Read a `measurements.tsv` without a release line in `load_brenda_measurements`, taking the column names from the first line without the carriage return of a file written on Windows (was: the header line was skipped).
+* Use the `adapter` of the call in the standard step of `collect_kcats` and `assign_kcats`, through a new `adapter` argument of `assign_standard_kcat` (was: `model.adapter`, so a model without one stopped after the source files were read, and with two adapters the spontaneous reactions came from the model's).
+* Read `kcatCombineParams.tsv` in a combine stage only when a source file of that stage exists (was: before, so a project without the file of an OKP method tried to download it).
+* Accept one reaction id as a `str` in `set_kcat_for_reactions` and `apply_kcat_constraints` (was: the characters of the id were taken as the ids).
+* Leave the reactions whose kcat is 0 or NaN out of the report of `review_assignment` (was: a kcat of 0 was reported as `magnitude`, and five or more reactions with a kcat of 0 or NaN also as `repeated-value`).
+* Report `no-ec-evidence` in `review_assignment` for a complete EC number that has no row in the BRENDA statistics (was: only for one with specific-activity rows and no kcat row).
+* Read the column of the standard enzyme in `assign_standard_kcat` without making the reaction by enzyme matrix dense (was: a dense copy of the whole matrix).
+* Say in the docstring of `remove_standard_kcat` that the rows of the standard pseudoenzyme are removed with it, also when they have a tuning status.
 
 ### Tutorials
 

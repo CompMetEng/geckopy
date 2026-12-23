@@ -69,7 +69,8 @@ def apply_kcat_constraints(
         An EcModel produced by ``make_ec_model``, with at least some
         kcat values assigned to ``model.ec.kcat``. Mutated in place.
     update_rxns
-        Reaction IDs (from ``model.ec.rxns``) to update. A gecko-light
+        Reaction IDs (from ``model.ec.rxns``) to update, or one ID as a
+        ``str``. A gecko-light
         model also takes the IDs of its cobra reactions (see
         ``_apply_kcat_constraints_light``). ``None`` or an
         empty sequence updates all entries, as ``applyKcatConstraints``
@@ -88,6 +89,8 @@ def apply_kcat_constraints(
         still cleared in this case; nothing is written afterward. Also
         if an enzyme of a reaction has no molecular weight.
     """
+    if isinstance(update_rxns, str):
+        update_rxns = [update_rxns]
     _warn_missing_mw(model)
     # A scipy model is edited on glpk when many reactions change: the scipy interface
     # rewrites the rows of a constraint for every changed coefficient.

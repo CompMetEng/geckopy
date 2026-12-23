@@ -388,3 +388,11 @@ def test_numpy_scalars_are_accepted_as_kcat():
     assert _kcat_at(model, "R3") == 5.0
     set_kcat_for_reactions(model, ["R3"], np.float32(2.5))
     assert _kcat_at(model, "R3") == 2.5
+
+
+def test_one_reaction_id_as_a_string():
+    model = _ectestgem_ec_model()
+    assert set_kcat_for_reactions(model, "R3", 5.0) == ["R3"]
+    assert _kcat_at(model, "R3") == 5.0
+    apply_kcat_constraints(model, update_rxns="R3")
+    assert _get_s_coef(model.reactions.get_by_id("R3"), "prot_P4") < 0

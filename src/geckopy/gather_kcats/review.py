@@ -25,6 +25,7 @@ them separately fills the report with duplicates of one decision.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, fields
 from typing import Iterable, Mapping, Optional, Sequence
@@ -67,6 +68,9 @@ class EcStats:
     n_sa: int = 0
 
 
+_FULL_EC = re.compile(r"^\d+\.\d+\.\d+\.[^.\-]+$")
+
+
 def _first_ec(ec_code: str) -> str:
     return str(ec_code).split(";")[0].strip()
 
@@ -95,7 +99,9 @@ def review_assignment(
     ----------
     ec_stats
         Per-EC database summary. Checks needing it are skipped when it
-        is absent, so the function still runs without a database.
+        is absent, so the function still runs without a database. When it
+        is given, a complete EC number that it does not hold is reported
+        as no-ec-evidence; a partial EC number (e.g. 9.9.9.-) is not.
     enzymes
         Protein ids per kcat, used to count how many other reactions
         share an enzyme -- a change here may imply changes there.
@@ -111,7 +117,11 @@ def review_assignment(
         all kcats instead, the threshold would be unreachable, since
         flagged rows are a minority of the model's leverage.
     include
-        Names from :data:`OPTIONAL_CHECKS` to report as well.
+        Names from :data:`OPTIONAL_CHECKS` to report as well; another name
+        raises a ``ValueError``.
+    kcats
+        A reaction with a kcat of 0 or NaN has no assignment and is left
+        out of the report.
     sources
         The source labels ``custom`` and ``standard`` are recognised
         without regard to letter case.
@@ -130,6 +140,11 @@ def review_assignment(
     if lev.shape != kcats.shape:
         raise ValueError(f"leverage has shape {lev.shape}; expected {kcats.shape}.")
 
+    include = [include] if isinstance(include, str) else list(include)
+    unknown = [x for x in include if x not in OPTIONAL_CHECKS]
+    if unknown:
+        raise ValueError(f"include takes names from {', '.join(OPTIONAL_CHECKS)}; got {', '.join(map(str, unknown))}.")
+
     tie = isozyme_tie_map(rxn_ids, kcats, sources)
     members = defaultdict(list)
     for i, rep in enumerate(tie):
@@ -139,8 +154,8 @@ def review_assignment(
     # a measurement's label, whatever its source says.
     per_reaction = defaultdict(set)
     for i, rxn_id in enumerate(rxn_ids):
-        per_reaction[round(float(np.log(kcats[i])), 9) if kcats[i] > 0 else None
-                     ].add(base_reaction(str(rxn_id)))
+        if kcats[i] > 0:
+            per_reaction[round(float(np.log(kcats[i])), 9)].add(base_reaction(str(rxn_id)))
     reuse = {k: len(v) for k, v in per_reaction.items()}
 
     enzyme_rxns = defaultdict(set)
@@ -152,8 +167,12 @@ def review_assignment(
     out: list[Finding] = []
     for rep, idx in members.items():
         i = idx[0]
+        if not kcats[i] > 0:
+            continue
         ec = _first_ec(ec_codes[i])
         st = (ec_stats or {}).get(ec)
+        if st is None and ec_stats and _FULL_EC.match(ec):
+            st = EcStats()  # an EC number without any row in the database
         checks, detail = [], []
 
         if st is not None and st.n_kcat == 0:
@@ -162,8 +181,8 @@ def review_assignment(
                 f"no kcat rows for EC {ec}"
                 + (f"; {st.n_sa} specific-activity rows instead" if st.n_sa else "")
             )
-        key = round(float(np.log(kcats[i])), 9) if kcats[i] > 0 else None
-        if reuse.get(key, 0) >= repeat_min:
+        key = round(float(np.log(kcats[i])), 9)
+        if reuse[key] >= repeat_min:
             checks.append("repeated-value")
             detail.append(f"{kcats[i]:g} 1/s reused across {reuse[key]} reactions")
         if (st is not None and st.n_kcat and np.isfinite(st.kcat_median)

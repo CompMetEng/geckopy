@@ -66,10 +66,15 @@ results to one with ``n_proc>1``.
 
 ``make_anaerobic``/``change_protein_biomass``, if supplied, must be
 importable top-level functions (not lambdas/closures) when running
-with ``n_proc>1`` on Windows, where ``multiprocessing`` needs to
-pickle them into each worker; POSIX's default start method (typically
-``fork``, inherited via copy-on-write with no pickling involved) has
-no such restriction.
+with ``n_proc>1``, because ``multiprocessing`` pickles them into each
+worker. Linux up to Python 3.13 starts a worker with ``fork``, which
+inherits them through copy-on-write without pickling, so a closure
+works there; ``spawn`` (Windows, macOS) and ``forkserver`` (Linux from
+Python 3.14) do not. Those two start methods also import the main
+script in every worker, so a script that calls ``cmaes_kcat_tuning``
+or ``screen_kcat_leverage`` with ``n_proc>1`` needs an
+``if __name__ == "__main__":`` guard, otherwise a ``RuntimeError``
+says so.
 """
 from __future__ import annotations
 
@@ -86,6 +91,7 @@ import numpy as np
 import pandas as pd
 from cobra.util import ProcessPool
 
+from ...utilities.main_guard import check_main_guard
 from ...utilities.solver_check import warn_on_glpk
 from ...ec_model.pipeline.apply_kcat import apply_kcat_constraints
 from ...gather_kcats.kcat_source_format import format_kcat_source, parse_kcat_source
@@ -377,6 +383,8 @@ def screen_kcat_leverage(
     if n_proc is None:
         n_proc = cobra.Configuration().processes
     n_proc = max(1, int(n_proc))
+    if n_proc > 1:
+        check_main_guard("n_proc > 1")
 
     pairs = []
     vectors = [kcat0]
@@ -628,6 +636,8 @@ def cmaes_kcat_tuning(
     if n_proc is None:
         n_proc = cobra.Configuration().processes
     n_proc = max(1, int(n_proc))
+    if n_proc > 1:
+        check_main_guard("n_proc > 1")
 
     options = {
         "verbose": -9, "maxiter": params.max_generations,

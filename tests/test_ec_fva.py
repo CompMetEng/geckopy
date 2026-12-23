@@ -1,4 +1,6 @@
 """Tests for ec_fva."""
+import importlib
+
 import cobra
 import numpy as np
 import pandas as pd
@@ -262,3 +264,53 @@ def test_range_of_a_backwards_only_reaction_is_given_in_the_conventional_directi
     assert df.loc["EX_A", "max_flux"] == pytest.approx(0.0)
     assert df.loc["TR_A", "min_flux"] == pytest.approx(0.0)
     assert df.loc["TR_A", "max_flux"] == pytest.approx(10.0)
+
+
+# --------------------------------------------------------------------------- #
+# Checks before the solves, and what one solve keeps
+# --------------------------------------------------------------------------- #
+
+def test_a_model_that_the_ec_model_is_not_derived_from_stops_before_the_solves(monkeypatch):
+    """A reaction of the conventional model that has no group in the ec_model stops
+    ec_fva before the first LP, not after all of them."""
+    ec, conv = _build_simple_ec()
+    other = cobra.Reaction("notInTheEcModel")
+    other.add_metabolites({conv.metabolites.get_by_id("B_c"): -1.0})
+    conv.add_reactions([other])
+
+    def fail(*args, **kwargs):
+        raise AssertionError("an LP was solved")
+
+    # geckopy.utilities.ec_fva is the function, not the module it lives in
+    module = importlib.import_module("geckopy.utilities.ec_fva")
+    monkeypatch.setattr(module, "_solve_for_conv_rxn", fail)
+    with pytest.raises(ValueError, match="not present in"):
+        ec_fva(ec, conv, progress=False, n_proc=1)
+
+
+def test_one_solve_keeps_the_combined_flux_of_its_group():
+    """A solve gives the combined flux of the group as one number, which is what the
+    table holds, instead of a flux vector per ec reaction."""
+    from geckopy.utilities.ec_fva import _group_bounds, _list_conv_rxn_groups
+
+    ec, conv = _build_with_rev()
+    canonical_ids, forward, reverse = _list_conv_rxn_groups(ec)
+    k = canonical_ids.index("R")
+    largest, smallest = _group_bounds(ec, forward[k], reverse[k])
+    assert isinstance(largest, float)
+    assert isinstance(smallest, float)
+    df = ec_fva(ec, conv, progress=False, n_proc=1)
+    assert df.loc["R", "max_flux"] == pytest.approx(largest)
+    assert df.loc["R", "min_flux"] == pytest.approx(smallest)
+
+
+def test_workers_asked_for_from_a_script_without_a_main_guard_are_refused(monkeypatch):
+    """A worker that imports the main script again is told to add the guard."""
+    import multiprocessing
+
+    ec, conv = _build_simple_ec()
+    monkeypatch.setattr(
+        multiprocessing.current_process(), "_inheriting", True, raising=False,
+    )
+    with pytest.raises(RuntimeError, match="__main__"):
+        ec_fva(ec, conv, progress=False, n_proc=2)

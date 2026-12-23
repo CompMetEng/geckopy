@@ -8,6 +8,7 @@ from pathlib import Path
 
 import cobra
 import numpy as np
+import pandas as pd
 import pydantic
 import pytest
 
@@ -330,6 +331,52 @@ def test_update_kcat_sources_compares_the_recorded_inputs(tmp_path):
     file.write_text(re.sub(r"^# inputs:.*\n", "", text, flags=re.MULTILINE), encoding="utf-8")
     row = update_kcat_sources(changed, dry_run=True, adapter=adapter).set_index("source").loc["brenda"]
     assert row["status"] == "current" and "no record of its inputs" in row["note"]
+
+
+def test_update_kcat_sources_keeps_the_file_of_an_older_okp_job_outdated(tmp_path, monkeypatch):
+    """The file of an OKP job records the model the job was submitted for, not the model at the time the
+    result is fetched, so that a changed model needs a new job."""
+    from geckopy import kcats_from_okp
+    from geckopy.gather_kcats import kcats_from as module
+
+    base, adapter, project = _project(tmp_path, '[kcat_assignment]\npreset = "okp"\n')
+    submitted = []
+
+    def fake_submit(model, **kw):
+        submitted.append(kw["method"])
+        return f"job{len(submitted)}"
+
+    def fake_fetch(model, **kw):
+        rows = pd.DataFrame({
+            "rxn_id": [model.ec.rxns[0]], "source": ["OKP-KinForm-H"], "eccode": [""], "substrates": [["m1"]],
+            "genes": [[]], "kcat": [5.0], "wildcard_level": [np.nan], "origin": [np.nan],
+        })
+        return True, rows
+
+    monkeypatch.setattr(module, "_submit_open_kinetics_predictor", fake_submit)
+    monkeypatch.setattr(module, "_fetch_open_kinetics_predictor", fake_fetch)
+
+    def row(model, **kw):
+        return update_kcat_sources(model, adapter=adapter, **kw).set_index("source").loc["okp_kinform_h"]
+
+    assert row(base)["status"] == "gathered"
+    assert row(base, dry_run=True)["status"] == "current"
+    changed = base.copy()
+    changed.ec.sequence[0] = "MKV"
+    for _ in range(2):  # fetching the result of the older job does not make the file current
+        out = row(changed)
+        assert out["status"] == "outdated" and "resubmit=True" in out["note"]
+    assert submitted == ["KinForm-H"]
+    kcats_from_okp(changed, method="KinForm-H", resubmit=True, adapter=adapter)
+    assert row(changed, dry_run=True)["status"] == "current"
+
+    # A job file without the record gives a source file without it.
+    job = project / "data" / "OKP_job_kinform_h.txt"
+    job.write_text(re.sub(r"^inputs:.*\n", "", job.read_text(encoding="utf-8"), flags=re.MULTILINE), encoding="utf-8")
+    kcats_from_okp(changed, method="KinForm-H", adapter=adapter)
+    assert "# inputs:" not in (project / "data" / "kcats" / "okp_kinform_h.tsv").read_text(encoding="utf-8")
+    out = row(changed)
+    assert out["status"] == "current" and "a new job" in out["note"]
 
 
 # --------------------------------------------------------------------------- #

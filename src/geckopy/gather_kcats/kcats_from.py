@@ -8,6 +8,7 @@ functions as ``kcatsFromBrenda``, ``kcatsFromECTree``, ``kcatsFromDLKcat`` and
 """
 from __future__ import annotations
 
+import json
 import logging
 import lzma
 import re
@@ -392,7 +393,7 @@ def kcats_from_dlkcat(
     return kcat_list, True
 
 
-_JOB_KEYS = ("jobId", "method", "submittedAt", "ecRxns", "resultOf")
+_JOB_KEYS = ("jobId", "method", "submittedAt", "ecRxns", "inputs", "resultOf")
 _DATABASE_SOURCES = {"okp-brenda", "okp-sabio-rk", "okp-uniprot"}
 
 
@@ -452,8 +453,10 @@ def kcats_from_okp(
     result, and writes the file once the job is done. The job of a method is
     kept in ``data/OKP_job_<method>.txt`` and its result in
     ``data/OKP_output_<method>.csv``. The job file records which job the stored
-    result came from; ``use_stored`` only uses a result of the current job. An
-    API key is needed.
+    result came from; ``use_stored`` only uses a result of the current job. It
+    also records the enzymes, sequences and SMILES of the model the job was
+    submitted for (see :func:`kcat_source_inputs`), which the header of the
+    source file repeats. An API key is needed.
 
     Parameters
     ----------
@@ -548,6 +551,7 @@ def kcats_from_okp(
                    "submittedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
             if ec_rxns is not None:
                 job["ecRxns"] = str(len(set(ec_rxns)))
+            job["inputs"] = json.dumps(kcat_source_inputs(model, _PAIR_INPUTS), sort_keys=True, separators=(",", ":"))
             _write_job_file(job_file, job)
         done, kcat_list = _fetch_open_kinetics_predictor(model, job_id=job["jobId"], wait=wait,
                                                         adapter=adapter, out_file=out_file)
@@ -567,6 +571,6 @@ def kcats_from_okp(
                                                  for v in kcat_list["similarity"]])
         path = save_kcat_source(model, kcat_list, name, adapter=adapter, generator="kcats_from_okp",
                                 parameters=parameters, data=f"OKP job {job['jobId']}",
-                                inputs=kcat_source_inputs(model, _PAIR_INPUTS))
+                                inputs=json.loads(job["inputs"]) if "inputs" in job else None)
         logger.info("OKP (%s) kcats written to %s", method, path)
     return kcat_list, True

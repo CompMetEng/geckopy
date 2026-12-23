@@ -160,7 +160,7 @@ def sensitivity_tuning(
     change_protein_biomass: Optional[Callable[["EcModel", float], None]] = None,
     fold_change: float = 10.0,
     prot_to_ignore: Optional[Union[str, Sequence[str]]] = None,
-    max_iterations: int = 1000,
+    max_iterations: Optional[int] = None,
     bio_rxn: Optional[str] = None,
     verbose: bool = True,
     evidence: bool = False,
@@ -262,9 +262,12 @@ def sensitivity_tuning(
         be given as a string. An ID that no reaction of the model uses
         raises ``ValueError``.
     max_iterations
-        Hard cap on tuning iterations (``sensitivityTuning.m`` has none). A
+        Cap on tuning iterations. ``None``, the default, means no cap, as in
+        ``sensitivityTuning.m``; the tuning then runs until the target growth
+        rate is reached or no kcat can be raised any further. A number is a
         backstop against a target growth rate that is unreachable by
-        raising kcats alone.
+        raising kcats alone, and the run that hits it logs a warning. A number
+        below 1 raises ``ValueError``.
     bio_rxn
         Biomass reaction id to set as the objective. Defaults to
         ``params.bio_rxn`` from the adapter when one is attached; if
@@ -301,10 +304,15 @@ def sensitivity_tuning(
     ------
     ValueError
         If the initial LP is infeasible, if ``desired_growth_rate`` is
-        needed but no adapter / value is available, or if a
-        ``prot_to_ignore`` ID is used by no reaction of the model.
+        needed but no adapter / value is available, if a
+        ``prot_to_ignore`` ID is used by no reaction of the model, or if
+        ``max_iterations`` is below 1.
     """
     constrained = zero_flux is not None or max_flux is not None or condition is not None
+    if max_iterations is not None and max_iterations < 1:
+        raise ValueError(
+            f"max_iterations must be 1 or higher, or None for no cap, not {max_iterations!r}."
+        )
     if isinstance(zero_flux, str):
         zero_flux = [zero_flux]
     prot_ids: list[str] = (
@@ -542,7 +550,7 @@ def _tune_loop(
     desired_growth_rate: float,
     fold_change: float,
     prot_to_ignore: list[str],
-    max_iterations: int,
+    max_iterations: Optional[int],
     verbose: bool,
     constrained: bool,
 ) -> tuple[TunedKcatsResult, float]:
@@ -588,7 +596,7 @@ def _tune_loop(
     tuned_ec_indices: list[int] = []
     iteration = 1
 
-    while iteration <= max_iterations:
+    while max_iterations is None or iteration <= max_iterations:
         sol = optimize_model(model)
         if sol.status != "optimal":
             logger.warning(

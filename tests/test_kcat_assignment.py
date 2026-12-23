@@ -566,3 +566,51 @@ def test_update_kcat_sources_reads_the_release_from_the_first_line(tmp_path, mon
     report = update_kcat_sources(base, dry_run=True, adapter=adapter).set_index("source")
     assert report.loc["ec_tree", "status"] == "outdated"
     assert report.loc["ec_tree", "note"] == "made from BRENDA release 2025.2; geckopy has BRENDA release 2026.1"
+
+
+def test_the_file_of_a_subset_is_outdated(tmp_path):
+    from geckopy import kcats_from_ec_tree
+
+    base, adapter, _ = _project(tmp_path)
+
+    def row():
+        return update_kcat_sources(base, dry_run=True, adapter=adapter).set_index("source").loc["ec_tree"]
+
+    kcats_from_ec_tree(base, ec_rxns=base.ec.rxns[:2], adapter=adapter)
+    assert row()["status"] == "outdated"
+    assert row()["note"] == f"gathered for 2 of the {len(base.ec.rxns)} reactions"
+    kcats_from_ec_tree(base, adapter=adapter)
+    assert row()["status"] == "current"
+
+
+def test_the_file_of_a_subset_of_a_job_is_not_gathered_again(tmp_path, monkeypatch):
+    """A file that holds the prediction of a job for some of the reactions stays outdated
+    with the call that submits a new job, and no new job is submitted for it."""
+    from geckopy import kcats_from_okp
+    from geckopy.gather_kcats import kcats_from as module
+
+    base, adapter, project = _project(tmp_path, '[kcat_assignment]\npreset = "okp"\n')
+    submitted = []
+
+    def fake_submit(model, **kw):
+        submitted.append(kw["method"])
+        return f"job{len(submitted)}"
+
+    def fake_fetch(model, **kw):
+        rows = pd.DataFrame({
+            "rxn_id": [model.ec.rxns[0]], "source": ["OKP-KinForm-H"], "eccode": [""], "substrates": [["m1"]],
+            "genes": [[]], "kcat": [5.0], "wildcard_level": [np.nan], "origin": [np.nan],
+        })
+        return True, rows
+
+    monkeypatch.setattr(module, "_submit_open_kinetics_predictor", fake_submit)
+    monkeypatch.setattr(module, "_fetch_open_kinetics_predictor", fake_fetch)
+    kcats_from_okp(base, method="KinForm-H", ec_rxns=base.ec.rxns[:1], adapter=adapter)
+    before = (project / "data" / "kcats" / "okp_kinform_h.tsv").read_text(encoding="utf-8")
+
+    out = update_kcat_sources(base, adapter=adapter).set_index("source").loc["okp_kinform_h"]
+    assert out["status"] == "outdated"
+    assert f"gathered for 1 of the {len(base.ec.rxns)} reactions" in out["note"]
+    assert "resubmit=True" in out["note"]
+    assert submitted == ["KinForm-H"]
+    assert (project / "data" / "kcats" / "okp_kinform_h.tsv").read_text(encoding="utf-8") == before

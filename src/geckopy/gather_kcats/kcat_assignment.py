@@ -537,16 +537,20 @@ def update_kcat_sources(
     settings than ``[kcat_sources.<name>]`` asks for (presets set these for
     brenda and ec_tree), other EC numbers, enzymes, sequences or SMILES than
     the model has (as far as the header records the data the file was
-    computed from; a file without that record is not compared), or, for
-    brenda, ec_tree and homologs, another BRENDA release than the BRENDA
-    files in use. DLKcat reads ``data/DLKcat.tsv`` if it
+    computed from; a file without that record is not compared), when it was
+    gathered for some of the reactions only (``ec_rxns``), or, for brenda,
+    ec_tree and homologs, when it was made from another BRENDA release than
+    the BRENDA files in use. DLKcat reads ``data/DLKcat.tsv`` if it
     exists and otherwise predicts with the DLKcat method of
     OpenKineticsPredictor (see :func:`kcats_from_dlkcat`); OKP and DLKcat
     submit or fetch a job and report it as pending while it runs; they need
     an OKP API key (DLKcat only without ``data/DLKcat.tsv``). A file of a job
     that was submitted for other enzymes, sequences or SMILES stays outdated,
     and the note gives the call that submits a new job; no new job is
-    submitted for a method that has one, as a key has a daily quota.
+    submitted for a method that has one, as a key has a daily quota. A dlkcat
+    or ``okp_<method>`` file that was gathered for some of the reactions only
+    is reported as outdated with that call in the note and is not gathered
+    again, because gathering it reads the same prediction.
     ``custom.tsv`` and files it cannot gather are left as they are. Calling
     it again is safe.
 
@@ -564,6 +568,7 @@ def update_kcat_sources(
     for name in names:
         wanted = config.sources.get(name, {})
         status, note = "current", ""
+        gatherable = True
         file = kcat_dir / f"{name}.tsv"
         if name == "custom":
             status, note = "skipped", "curated by hand"
@@ -578,6 +583,12 @@ def update_kcat_sources(
                 if key not in recorded or not _same(recorded[key], value):
                     status, note = "outdated", f"{key} differs from model_adapter.toml"
                     break
+            if status == "current" and (subset := _subset_note(model, recorded)):
+                status, note = "outdated", subset
+                if name == "dlkcat" or name.startswith("okp_"):
+                    # Gathering reads the prediction of the same job again.
+                    note = _subset_advice(name, subset)
+                    gatherable = False
             recorded_inputs = json.loads(meta.get("inputs") or "{}")
             keys = [k for k in recorded_inputs if k in _INPUT_LABELS] if status == "current" else []
             current = kcat_source_inputs(model, keys)
@@ -596,7 +607,7 @@ def update_kcat_sources(
                 release = _brenda_release(Path(adapter.get_brenda_db_folder()))
                 if release and meta.get("data") and meta["data"] != release:
                     status, note = "outdated", f"made from {meta['data']}; geckopy has {release}"
-        if status in ("missing", "outdated") and not dry_run:
+        if status in ("missing", "outdated") and gatherable and not dry_run:
             status, note = _gather(model, name, wanted, adapter)
         rows.append({"source": name, "status": status, "note": note})
     report = pd.DataFrame(rows, columns=["source", "status", "note"])
@@ -611,10 +622,29 @@ def _gathered_okp(model: "EcModel", name: str, method: str, adapter: "ModelAdapt
     keys = [k for k in recorded if k in _INPUT_LABELS]
     current = kcat_source_inputs(model, keys)
     changed = [_INPUT_LABELS[k] for k in keys if recorded[k] != current[k]]
-    if not changed:
-        return "gathered", ""
-    return "outdated", (f"{changed[0]} of the model differ from those of the OKP job; submit a new job with "
-                        f"kcats_from_okp(model, method={method!r}, save_as={name!r}, resubmit=True)")
+    subset = _subset_note(model, json.loads(meta.get("parameters") or "{}"))
+    if subset:
+        return "outdated", _subset_advice(name, subset)
+    if changed:
+        return "outdated", (f"{changed[0]} of the model differ from those of the OKP job; submit a new "
+                            f"job with kcats_from_okp(model, method={method!r}, save_as={name!r}, resubmit=True)")
+    return "gathered", ""
+
+
+def _subset_advice(name: str, note: str) -> str:
+    """The subset note of a file of a job, with the call that gathers it for all reactions."""
+    if name == "dlkcat":
+        return (f"{note}; run DLKcat for all reactions and write data/DLKcat.tsv again, or submit a new "
+                "job with kcats_from_okp(model, method='DLKcat', save_as='dlkcat', resubmit=True)")
+    return (f"{note}; submit a new job with kcats_from_okp(model, "
+            f"method={okp_method_of_file(name)!r}, save_as={name!r}, resubmit=True)")
+
+
+def _subset_note(model: "EcModel", parameters: dict[str, Any]) -> str:
+    """Says so when a source file was gathered for some of the reactions only."""
+    if parameters.get("ec_rxns", len(model.ec.rxns)) < len(model.ec.rxns):
+        return f"gathered for {parameters['ec_rxns']} of the {len(model.ec.rxns)} reactions"
+    return ""
 
 
 def _gather(model: "EcModel", name: str, wanted: dict[str, Any], adapter: "ModelAdapter") -> tuple[str, str]:

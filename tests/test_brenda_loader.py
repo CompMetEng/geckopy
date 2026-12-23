@@ -447,3 +447,11 @@ def test_real_fixture_sa_table_empty_due_to_mismatched_organisms(
     result = load_brenda_data(ec_test_gem_brenda_folder)
     assert result.sa_max.empty
     assert result.sa_median.empty
+
+
+@pytest.mark.parametrize("outliers", [True, False])
+def test_a_kcat_of_zero_is_left_out(tmp_path, outliers):
+    _write_brenda_files(tmp_path, kcat="1.1.1.1\tm1\to1\t10\t0\t2\t*\n1.1.1.1\tm1\to2\t10\t5\t2\t*\n")
+    data = load_brenda_data(tmp_path, filter_outlier_kcats=outliers)
+    assert data.kcat_median["kcat"].tolist() == [5.0]
+    assert data.kcat_max["kcat"].tolist() == [10.0, 10.0]

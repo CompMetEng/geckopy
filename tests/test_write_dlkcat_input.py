@@ -33,7 +33,7 @@ def _ec_model(
     ec_rxn_prefix: prefix prepended to each rxn_id when building
         model.ec.rxns (e.g. the isozyme-index prefix used in gecko-light).
     genes_per_rxn: {rxn_id: [gene_id, ...]}.
-    gene_sequences: {gene_id: sequence}.
+    gene_sequences: {gene_id: sequence}; MSEQ for a gene that is left out.
     met_smiles: {met_id: smiles}.
     """
     genes_per_rxn = genes_per_rxn or {}
@@ -70,7 +70,7 @@ def _ec_model(
                 all_genes.append(g)
 
     gene_to_idx = {g: i for i, g in enumerate(all_genes)}
-    sequences = [gene_sequences.get(g, "") for g in all_genes]
+    sequences = [gene_sequences.get(g, "MSEQ") for g in all_genes]
 
     n = len(rxn_specs)
     g = len(all_genes)
@@ -482,3 +482,30 @@ def test_pairs_are_found_without_a_dense_stoichiometric_matrix(tmp_path, monkeyp
     assert list(zip(df["rxn_id"], df["gene"], df["substrate"])) == [
         ("r1", "g1", "glucose"), ("r2", "g1", "ATP"), ("r2", "g2", "ATP"), ("r3", "g2", "glucose"),
     ]
+
+
+def test_a_gene_without_a_sequence_gives_no_row(tmp_path):
+    model = _ec_model(
+        [("r1", [("A", -1.0, "alpha"), ("C", 1.0, "gamma")])],
+        genes_per_rxn={"r1": ["g1", "g2"]},
+        gene_sequences={"g1": "", "g2": "M2"},
+        met_smiles={"A": "SMI_A"},
+    )
+    out = tmp_path / "DLKcat.tsv"
+    df = _write_dlkcat_input(model, out, _ignore_lists())
+    assert list(df["gene"]) == ["g2"]
+    assert len(_read_tsv(out)) == 1
+
+
+def test_no_gene_with_a_sequence_is_an_error(tmp_path):
+    """Without a sequence DLKcat has no input, which is said before it runs."""
+    model = _ec_model(
+        [("r1", [("A", -1.0, "alpha"), ("C", 1.0, "gamma")])],
+        genes_per_rxn={"r1": ["g1", "g2"]},
+        gene_sequences={"g1": "", "g2": ""},
+        met_smiles={"A": "SMI_A"},
+    )
+    out = tmp_path / "DLKcat.tsv"
+    with pytest.raises(ValueError, match="has a protein sequence"):
+        _write_dlkcat_input(model, out, _ignore_lists())
+    assert not out.exists()

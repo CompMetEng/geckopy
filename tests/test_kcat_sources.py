@@ -407,6 +407,17 @@ def test_subset_warns(tmp_path, monkeypatch, caplog):
     assert "replaced by kcats for 1 reactions only" in caplog.text
 
 
+def test_kcats_from_brenda_records_the_reactions_it_was_made_for(tmp_path, monkeypatch):
+    """A reaction named twice is one reaction."""
+    adapter = _adapter(tmp_path)
+    full = _model(adapter, light=False)
+    monkeypatch.setattr(kcats_from_module, "fuzzy_kcat_matching", lambda model, b, p, **kw: _kcat_list(model))
+    kcats_from_brenda(full, ec_rxns=["R2", "R2"], save_as="brenda_subset",
+                      brenda=object(), phyl_dist=object())
+    _, meta = read_kcat_source(tmp_path / "data" / "kcats" / "brenda_subset.tsv")
+    assert '"ec_rxns":1' in meta["parameters"]
+
+
 def test_kcats_from_dlkcat_via(tmp_path, monkeypatch):
     adapter = _adapter(tmp_path)
     full = _model(adapter, light=False)
@@ -572,3 +583,36 @@ def test_kcat_source_inputs_leave_out_the_standard_enzyme(tmp_path):
     full.ec.rxn_enz_mat = sparse.block_diag([full.ec.rxn_enz_mat, [[1.0]]], format="csr")
     assert full.ec.rxn_enz_mat.shape[1] == n + 1
     assert kcat_source_inputs(full, kinds) == before
+
+
+def test_dlkcat_run_record_belongs_to_its_output(tmp_path, monkeypatch):
+    """DLKcat_run.txt is used for the output of that run, not for a DLKcat.tsv that has replaced it."""
+    full = _model(_adapter(tmp_path), light=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "DLKcat.tsv").write_text("placeholder\n", encoding="utf-8")
+    size = (data / "DLKcat.tsv").stat().st_size
+    listed = _kcat_list(full).assign(source="DLKcat", wildcard_level=np.nan, origin=np.nan)
+    monkeypatch.setattr(kcats_from_module, "_read_dlkcat_output", lambda model, path: listed)
+    for n_bytes in (size, size + 1):
+        (data / "DLKcat_run.txt").write_text(f"ecRxns: 3\nbytes: {n_bytes}\n", encoding="utf-8")
+        kcats_from_dlkcat(full, via="file")
+        _, meta = read_kcat_source(data / "kcats" / "dlkcat.tsv")
+        assert ('"ec_rxns":3' in meta["parameters"]) == (n_bytes == size)
+
+
+def test_a_failed_okp_submission_keeps_the_stored_result(tmp_path, monkeypatch):
+    full = _model(_adapter(tmp_path), light=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "OKP_job_unikp.txt").write_text("jobId: old1\nmethod: UniKP\nresultOf: old1\n", encoding="utf-8")
+    (data / "OKP_output_unikp.csv").write_text("earlier result", encoding="utf-8")
+
+    def fail(model, **kw):
+        raise RuntimeError("no connection")
+
+    monkeypatch.setattr(kcats_from_module, "_submit_open_kinetics_predictor", fail)
+    with pytest.raises(RuntimeError, match="no connection"):
+        kcats_from_okp(full, method="UniKP", resubmit=True)
+    assert (data / "OKP_output_unikp.csv").read_text(encoding="utf-8") == "earlier result"
+    assert "jobId: old1" in (data / "OKP_job_unikp.txt").read_text(encoding="utf-8")

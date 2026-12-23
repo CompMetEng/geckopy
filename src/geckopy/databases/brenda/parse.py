@@ -140,9 +140,9 @@ def _parse_one(
         return
     if kind == "kcat" and value > _MAX_PHYSICAL_KCAT:
         return
-    # SA and MW must be positive; an absurd MW would corrupt SA-derived kcats.
-    if kind in ("sa", "mw") and value <= 0:
+    if value <= 0:
         return
+    # An absurd MW would corrupt SA-derived kcats.
     if kind == "mw" and value > _MAX_PHYSICAL_MW:
         return
 

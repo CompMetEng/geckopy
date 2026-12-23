@@ -22,6 +22,13 @@
 * Return a protein whose level is `NA`, `NaN` or empty with the abundance NaN from `load_pax_db` (was: left out).
 * Raise a `ValueError` in `set_prot_pool_size` for a negative or NaN `p_tot`, `f` or `sigma`, or an infinite value combined with 0 (was: a NaN bound, or an error of cobra for a negative bound).
 * Raise a `NotImplementedError` in `relax_enz_concs`, `flexibilize_enz_concs` and `get_conc_control_coeffs` for a light ecModel, which has no usage reactions (was: a `KeyError`, an empty result and coefficients of 0).
+* Use the EC number whose deepest class with measurements is deepest in `ECTree.estimate` when none of the EC numbers of a reaction has measurements of its own (was: the first EC number, also when its class had no measurement and that of another had). This changes the estimate of `kcats_from_ec_tree` for such reactions.
+* Leave out the rows whose kcat is not above 0 in `load_brenda_data` and `parse_brenda_json` (was: with the aggregation `median` such a row could be the match of a reaction, with a kcat of 0).
+* Report a source file that was gathered for some of the reactions only (`ec_rxns`) as outdated in `update_kcat_sources`, which gathers the file of `brenda` and `ec_tree` again (was: current).
+* Leave a `dlkcat` or `okp_<method>` file that was gathered for some of the reactions only out of the files that `update_kcat_sources` gathers again, because gathering it reads the prediction of the same job, and give in its note the call that runs the method for all reactions (was: the file was reported as current).
+* Raise a `ValueError` in `kcats_from_homologs` for a `k` that is not a finite whole number of 1 or higher, `True` and `inf` included (was: `k` 0 gave a kcat of NaN, a negative `k` left the least identical homologs out, `True` counted as 1, and a fractional or infinite `k` stopped with a `TypeError` of the slice).
+* Raise a `ValueError` in `write_dlkcat_input` when none of the enzyme and substrate pairs has a protein sequence (was: the rows were written with an empty sequence, which DLKcat cannot use).
+* Raise a `ValueError` in `kcats_from_ec_tree` for a name in `ec_rxns` that is not in `ec.rxns` (was: the name was ignored).
 
 ### Fixes
 
@@ -89,6 +96,12 @@
 * List a subunit with a small concentration in `adjusted` of `level_complex_concs` and `level_complex_abundances` when its concentration changes (was: left out below about 5e-4 mg/gDCW, because the tolerance was absolute).
 * Log a warning in `fill_enz_concs` when no protein of `prot_data` is an enzyme of the model with a measured value (was: all concentrations became NaN without a message).
 * Leave `model.ec.concs` unchanged when `Enzyme.concentration` is set to a negative value (was: the value was stored before the error).
+* Accept integer indices and a boolean array for `ec_rxns` in `kcats_from_ec_tree`, as `kcats_from_okp` does (was: no reaction was selected, without a message).
+* Keep the stored result of the earlier job in `kcats_from_okp` with `resubmit=True` until the new job is submitted (was: deleted before the submission, so it was lost when the submission failed).
+* Leave the enzyme and substrate pairs without a protein sequence out of the input that `write_dlkcat_input` writes, which `kcats_from_dlkcat` with `via="docker"` uses (was: rows with an empty sequence).
+* Count the reactions of the `ec_rxns` parameter that `kcats_from_brenda` writes in the source file without repeats (was: the length of `ec_rxns`, so a reaction named twice counted twice).
+* Use the number of reactions in `data/DLKcat_run.txt` only for the output of that run (was: also for a `data/DLKcat.tsv` that replaced it, so a full file was recorded as one for some of the reactions).
+* Read a `measurements.tsv` without a release line in `load_brenda_measurements`, taking the column names from the first line without the carriage return of a file written on Windows (was: the header line was skipped).
 
 ### Tutorials
 

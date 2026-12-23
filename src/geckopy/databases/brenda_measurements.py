@@ -45,7 +45,9 @@ def load_brenda_measurements(folder: str | Path) -> pd.DataFrame:
     opener = lzma.open if path.suffix == ".xz" else open
     with opener(path, "rt", encoding="utf-8") as f:
         first = f.readline()
-        table = pd.read_csv(f, sep="\t", dtype=str, keep_default_na=False, na_values=[""])
+        # A file written on Windows ends its lines with \r\n.
+        names = None if first.startswith("#") else first.rstrip("\r\n").split("\t")
+        table = pd.read_csv(f, sep="\t", dtype=str, keep_default_na=False, na_values=[""], names=names)
     missing = [c for c in ("ec", "kcat") if c not in table.columns]
     if missing:
         raise ValueError(f"{path} lacks the columns {missing}")

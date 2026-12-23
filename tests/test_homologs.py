@@ -102,3 +102,12 @@ def test_kcats_from_homologs_reads_compressed_measurements(tmp_path):
     kcat_list = kcats_from_homologs(model, save=False, adapter=adapter)
     assert list(kcat_list["rxn_id"]) == ["R3"]
     assert kcat_list["kcat"].iloc[0] == pytest.approx(20.0)
+
+
+@pytest.mark.parametrize("k", [0, -1, 1.5, float("nan"), float("inf"), True, "5", None])
+def test_k_must_be_a_whole_number_of_1_or_higher(tmp_path, k):
+    """Every value that is not a whole number of 1 or higher gives the same error, the
+    infinite, the boolean and the one that is not a number included."""
+    model, adapter, _ = _project(tmp_path)
+    with pytest.raises(ValueError, match="k must be"):
+        kcats_from_homologs(model, k=k, adapter=adapter)

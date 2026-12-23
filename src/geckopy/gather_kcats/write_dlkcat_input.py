@@ -67,6 +67,7 @@ def _write_dlkcat_input(
     * If ``only_with_smiles`` is True, rows whose substrate has no
       SMILES are dropped from the output. Otherwise the SMILES is
       written as the literal string ``"None"``.
+    * Rows whose gene has no protein sequence are dropped.
 
     SMILES are read from each metabolite's ``annotation['smiles']``,
     which cobra returns as a list for a model loaded from a file.
@@ -107,8 +108,8 @@ def _write_dlkcat_input(
         If ``output_path`` exists and ``overwrite=False``.
     ValueError
         If any ID in ``ec_rxns`` is not present in
-        ``model.ec.rxns``, or if any selected reaction is missing
-        from ``model.reactions``.
+        ``model.ec.rxns``, if any selected reaction is missing
+        from ``model.reactions``, or if no selected enzyme has a sequence.
     """
     output_path = Path(output_path)
     if output_path.exists() and not overwrite:
@@ -119,7 +120,12 @@ def _write_dlkcat_input(
     pairs = extract_enzyme_substrate_pairs(
         model, ignore_lists, ec_rxns=ec_rxns, only_with_smiles=only_with_smiles,
     )
-    df = pairs.copy()
+    df = pairs[pairs["sequence"].fillna("").astype(bool)].reset_index(drop=True)
+    if len(pairs) and not len(df):
+        raise ValueError(
+            f"None of the {len(pairs)} enzyme and substrate pairs has a protein sequence, so "
+            "DLKcat has no input. Sequences are read from UniProt by make_ec_model."
+        )
     df["kcat"] = "NA"
     df = df[_OUTPUT_COLUMNS]
 

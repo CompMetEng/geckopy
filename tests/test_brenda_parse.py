@@ -1,6 +1,7 @@
 """Unit tests for the BRENDA bulk-JSON parser."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -124,3 +125,11 @@ def test_references_without_pmid_dropped(rows):
     ]
     assert len(matches) == 1
     assert matches[0].references == ()
+
+
+def test_a_value_of_zero_is_skipped(tmp_path):
+    entry = {"protein": {"1": {"organism": "Escherichia coli"}},
+             "turnover_number": [{"value": f"{v} {{ethanol}}", "proteins": ["1"]} for v in ("0", "-5", "3.5")]}
+    file = tmp_path / "brenda.json"
+    file.write_text(json.dumps({"data": {"1.1.1.1": entry}}), encoding="utf-8")
+    assert [r.value for r in parse_brenda_json(file)] == [3.5]

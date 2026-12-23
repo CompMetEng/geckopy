@@ -164,3 +164,51 @@ def test_brenda_ec_tree_preset(tmp_path):
     assert report["ec_tree"] == "outdated"
     _, rep = assign_kcats(model, adapter=adapter, write_report=False)
     assert rep["preset"] == "brenda_ec_tree"
+
+
+def test_the_ec_with_the_deepest_measured_class_is_used():
+    """No EC number has measurements of its own: the one whose deepest class
+    with measurements is deepest is used, the first on a tie."""
+    tree = ECTree(pd.DataFrame({"ec": ["1.1.1.1", "1.1.1.1", "1.1.1.2", "2.7.1.1"], "log10_kcat": [1.0, 2.0, 3.0, 0.0]}))
+    for eccodes, used, depth, n in (("9.9.9.9;1.1.1.9", "1.1.1.9", 3, 0), ("2.7.9.9;1.1.1.9", "1.1.1.9", 3, 0),
+                                    ("1.1.1.8;1.1.1.9", "1.1.1.8", 3, 0), ("1.1.1.9;2.7.1.1", "2.7.1.1", 4, 1)):
+        value = tree.estimate(eccodes)
+        assert value[1:] == (n, depth, used)
+        assert value[0] == pytest.approx(tree.estimate(used)[0])
+
+
+def test_measurements_without_a_release_line(tmp_path):
+    text = "ec\tkcat\n1.1.1.1\t5\n1.1.1.2\t7\n"
+    file = tmp_path / "measurements.tsv"
+    file.write_text(text, encoding="utf-8")
+    table = load_brenda_measurements(tmp_path)
+    assert list(table["ec"]) == ["1.1.1.1", "1.1.1.2"] and list(table["kcat"]) == [5.0, 7.0]
+    assert not table.attrs["release"]
+    file.write_text("# BRENDA release 2026.1\n" + text, encoding="utf-8")
+    assert load_brenda_measurements(tmp_path)["kcat"].tolist() == [5.0, 7.0]
+
+
+def test_measurements_with_windows_line_ends(tmp_path):
+    """A table written on Windows has the same columns and values as one with Unix line
+    ends, the last column included."""
+    file = tmp_path / "measurements.tsv"
+    file.write_bytes(b"ec\tkcat\tpmid\r\n1.1.1.1\t5\t12345\r\n")
+    table = load_brenda_measurements(tmp_path)
+    assert list(table.columns)[:3] == ["ec", "kcat", "pmid"]
+    assert list(table["pmid"]) == ["12345"]
+
+
+def test_ec_tree_reactions_by_index_and_unknown_names(tmp_path):
+    model, adapter, _ = _project(tmp_path)
+    table = _measurements_for(model)
+    every = kcats_from_ec_tree(model, measurements=table, adapter=adapter, save=False)
+    names = list(dict.fromkeys(every["rxn_id"]))[:2]
+    index = [model.ec.rxns.index(r) for r in names]
+    by_name = kcats_from_ec_tree(model, ec_rxns=names, measurements=table, adapter=adapter, save=False)
+    mask = np.isin(model.ec.rxns, names)
+    assert set(by_name["rxn_id"]) == set(names)
+    for ec_rxns in (index, mask):
+        out = kcats_from_ec_tree(model, ec_rxns=ec_rxns, measurements=table, adapter=adapter, save=False)
+        assert list(out["rxn_id"]) == list(by_name["rxn_id"])
+    with pytest.raises(ValueError, match="nope"):
+        kcats_from_ec_tree(model, ec_rxns=["nope"], measurements=table, adapter=adapter, save=False)

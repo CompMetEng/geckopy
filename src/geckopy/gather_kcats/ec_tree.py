@@ -38,7 +38,9 @@ class ECTree:
         with measurements (0, 2, 3 or 4) and the EC number used.
 
         ``eccodes`` holds one or more EC numbers separated by ``;``; the one
-        with most measurements of its full EC is used (the first on a tie).
+        with most measurements of its full EC is used; when none has any, the
+        one whose deepest class with measurements is deepest (the first on a
+        tie).
         Without an EC number the depth is 0 and the value the global median.
         """
         if isinstance(eccodes, (list, tuple)):
@@ -46,11 +48,12 @@ class ECTree:
         ecs = [e.strip() for e in str(eccodes or "").split(";") if e.strip()]
         if not ecs:
             return self.global_median, 0, 0, ""
-        best, best_n = ecs[0], -1
-        for ec in ecs:
-            n = self.levels[4][1].get(ec, 0)
-            if n > best_n:
-                best, best_n = ec, n
+        def rank(ec: str) -> tuple[int, int]:
+            measured = [d for d in (2, 3, 4) if (ec if d == 4 else _parent(ec, d)) in self.levels[d][1]]
+            return max(measured, default=0), self.levels[4][1].get(ec, 0)
+
+        best = max(ecs, key=rank)
+        best_n = rank(best)[1]
         value, depth = self.global_median, 0
         for d in (2, 3, 4):
             key = best if d == 4 else _parent(best, d)

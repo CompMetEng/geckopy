@@ -53,7 +53,7 @@ def _rxn_subset(ec_rxns: Optional[Iterable[str]]) -> Optional[list[str]]:
     return ec_rxns
 
 
-def _okp_rxn_subset(model: "EcModel", ec_rxns) -> Optional[list[str]]:
+def _named_rxn_subset(model: "EcModel", ec_rxns) -> Optional[list[str]]:
     """``ec_rxns`` as names of ``model.ec.rxns``, from names, integer indices or a boolean array."""
     if ec_rxns is None:
         return None
@@ -164,7 +164,7 @@ def kcats_from_brenda(
     if save:
         parameters = {"aggregation": aggregation, "force_wildcard_level": force_wildcard_level}
         if ec_rxns is not None:
-            parameters["ec_rxns"] = len(ec_rxns)
+            parameters["ec_rxns"] = len(set(ec_rxns))
         path = save_kcat_source(
             model, kcat_list, save_as, adapter=adapter, generator="kcats_from_brenda",
             parameters=parameters, data=_brenda_release(folder),
@@ -221,9 +221,10 @@ def kcats_from_ec_tree(
         Shrinkage constant: the number of measurements at which an EC's own
         median and its class count equally.
     ec_rxns
-        ``model.ec.rxns`` to estimate kcats for (default: all). An empty
-        list selects no reaction. With the default ``save_as`` the file then
-        only holds those reactions.
+        ``model.ec.rxns`` to estimate kcats for (default: all), as names,
+        integer indices or a boolean array; an unknown name raises a
+        ``ValueError``. An empty list selects no reaction. With the default
+        ``save_as`` the file then only holds those reactions.
     measurements
         BRENDA measurement table (default: ``measurements.tsv`` of the
         adapter's BRENDA folder, see
@@ -245,6 +246,8 @@ def kcats_from_ec_tree(
     """
     adapter = _adapter(model, adapter, "kcats_from_ec_tree needs the BRENDA folder and project folder")
     ec_rxns = None if ec_rxns is None else list(ec_rxns)
+    if ec_rxns:
+        ec_rxns = _named_rxn_subset(model, ec_rxns)
     if save:
         path = kcat_source_file(save_as, model=model, adapter=adapter)  # fails before estimating
         _warn_subset(ec_rxns, model, path)
@@ -371,8 +374,9 @@ def kcats_from_dlkcat(
             _run_dlkcat(input_file, output_path=dlkcat_file)
         finally:
             input_file.unlink(missing_ok=True)
-        run_file.write_text(f"ecRxns: {len(set(ec_rxns))}\n" if ec_rxns is not None else "",
-                            encoding="utf-8", newline="\n")
+        run_file.write_text(
+            f"ecRxns: {len(set(ec_rxns))}\nbytes: {dlkcat_file.stat().st_size}\n" if ec_rxns is not None else "",
+            encoding="utf-8", newline="\n")
     elif not dlkcat_file.is_file():
         raise FileNotFoundError(
             f"No DLKcat output at {dlkcat_file}. Use via='okp' to predict the kcats."
@@ -381,8 +385,10 @@ def kcats_from_dlkcat(
     if save:
         parameters = {"run": via == "docker"}
         if run_file.is_file():
-            m = re.search(r"ecRxns:\s*(\d+)", run_file.read_text(encoding="utf-8"))
-            if m:
+            # bytes is the size of the output of that run: another size means that
+            # DLKcat.tsv was replaced since
+            m = re.search(r"ecRxns:\s*(\d+)\s*bytes:\s*(\d+)", run_file.read_text(encoding="utf-8"))
+            if m and int(m.group(2)) == dlkcat_file.stat().st_size:
                 parameters["ec_rxns"] = int(m.group(1))
         path = save_kcat_source(
             model, kcat_list, save_as, adapter=adapter, generator="kcats_from_dlkcat",
@@ -466,10 +472,10 @@ def kcats_from_okp(
         OKP method, e.g. ``"CataPro"``, ``"CatRange"``, ``"UniKP"`` (default:
         ``[kcat_sources.okp] method``, ``"KinForm-H"`` unless set).
     wait
-        Wait until the job is done.
+        Wait until the job is done, for at most one hour.
     resubmit
         Submit a new job even if one exists for this method; its earlier
-        result is removed.
+        result is removed once the new job is submitted.
     use_stored
         Read the stored result of this method's job without contacting OKP.
     ec_rxns
@@ -504,7 +510,7 @@ def kcats_from_okp(
     if method in ("CatPred", "TurNup"):
         raise ValueError(f"{method} reads whole reactions (substrate set{', and products' if method == 'TurNup' else ''}); "
                          "kcats_from_okp submits enzyme-substrate pairs only.")
-    ec_rxns = _okp_rxn_subset(model, ec_rxns)
+    ec_rxns = _named_rxn_subset(model, ec_rxns)
     name_default = okp_file(method)
     tag = name_default[len("okp_"):]
     job_tag = str(job_tag) if job_tag else ""
@@ -543,7 +549,6 @@ def kcats_from_okp(
         kcat_list, done = _parse_okp_output(model, out_file, data_dir=data_dir), True
     else:
         if submitting:
-            out_file.unlink(missing_ok=True)
             job_id = _submit_open_kinetics_predictor(model, overwrite=True, method=method,
                                                     ec_rxns=ec_rxns, adapter=adapter,
                                                     job_tag=job_tag)
@@ -553,6 +558,7 @@ def kcats_from_okp(
                 job["ecRxns"] = str(len(set(ec_rxns)))
             job["inputs"] = json.dumps(kcat_source_inputs(model, _PAIR_INPUTS), sort_keys=True, separators=(",", ":"))
             _write_job_file(job_file, job)
+            out_file.unlink(missing_ok=True)  # the result of the earlier job
         done, kcat_list = _fetch_open_kinetics_predictor(model, job_id=job["jobId"], wait=wait,
                                                         adapter=adapter, out_file=out_file)
         if done:

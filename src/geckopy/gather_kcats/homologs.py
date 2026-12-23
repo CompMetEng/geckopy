@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import html
 import logging
+import math
+import numbers
 import re
 import subprocess
 import tempfile
@@ -94,17 +96,6 @@ def _brenda_file(adapter: "ModelAdapter", name: str) -> Path:
     return fetch_brenda_asset([name]) / name
 
 
-def _read_fasta(path: Path) -> dict[str, str]:
-    seqs, key = {}, None
-    for line in path.read_text(encoding="ascii").splitlines():
-        if line.startswith(">"):
-            key = line[1:].split()[0]
-            seqs[key] = ""
-        elif key is not None:
-            seqs[key] += line.strip()
-    return seqs
-
-
 def diamond_hits(queries: dict[str, str], targets: Path, *, min_identity: float = 0.4, coverage: float = 0.8,
                  threads: Optional[int] = None, diamond: Optional[str] = None) -> pd.DataFrame:
     """DIAMOND hits (``query``, ``target``, ``identity`` as a fraction) of
@@ -155,7 +146,8 @@ def kcats_from_homologs(
     model
         EcModel with enzyme sequences (``ec.sequence``).
     k
-        The number of most identical homologs averaged.
+        The number of most identical homologs averaged; a whole number of 1
+        or higher, otherwise a ``ValueError`` is raised.
     min_identity, coverage
         DIAMOND thresholds: identity, and coverage of both sequences.
     threads, diamond
@@ -177,6 +169,10 @@ def kcats_from_homologs(
     from .kcat_sources import kcat_source_inputs, save_kcat_source
     from .write_dlkcat_input import extract_enzyme_substrate_pairs
 
+    if (isinstance(k, bool) or not isinstance(k, numbers.Real)
+            or not math.isfinite(float(k)) or float(k) < 1 or float(k) != int(k)):
+        raise ValueError(f"k must be a whole number of 1 or higher; got {k!r}.")
+    k = int(k)
     adapter = resolve_adapter(model, adapter, purpose="kcats_from_homologs needs the BRENDA folder and project folder")
     substrates = pd.read_csv(_brenda_file(adapter, "substrates.tsv"), sep="\t", comment="#", dtype=str)
     measurements = load_brenda_measurements(_brenda_file(adapter, "measurements.tsv").parent)

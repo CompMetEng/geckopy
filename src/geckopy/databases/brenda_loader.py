@@ -119,7 +119,7 @@ def load_brenda_data(
 
     Malformed lines (wrong number of fields, non-numeric value column)
     are skipped with a ``logger.warning``; the rest of the file is
-    parsed normally.
+    parsed normally. Rows with a kcat that is not above 0 are left out.
 
     Parameters
     ----------
@@ -172,6 +172,10 @@ def load_brenda_data(
         _sa_view_from_wide(sa_wide, "sa_median"), mw_raw,
     )
 
+    kcat_max, kcat_median, sa_max, sa_median = (
+        table[table["kcat"] > 0].reset_index(drop=True)
+        for table in (kcat_max, kcat_median, sa_max, sa_median)
+    )
     if filter_outlier_kcats:
         kcat_max, kcat_median, sa_max, sa_median = _filter_outlier_rows(
             [kcat_max, kcat_median, sa_max, sa_median],

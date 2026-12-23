@@ -26,6 +26,7 @@ Ported from GECKO MATLAB: src/flux_analysis/ecFVA.m.
 """
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from typing import TYPE_CHECKING, Optional
 
@@ -35,6 +36,7 @@ import pandas as pd
 from cobra.util import ProcessPool
 
 from raven_toolbox.utils.solver import optimize_model
+from .main_guard import check_main_guard
 from .map_rxns_to_conv import flipped_rxn_ids
 from .solver_check import warn_on_glpk
 from ..ec_model.constants import canonicalize_rxn_id
@@ -68,22 +70,29 @@ def _init_worker(model: "EcModel") -> None:
     _WORKER_MODEL = model
 
 
+def _group_bounds(
+    ec_model: "EcModel", forward: list[int], reverse: list[int],
+) -> tuple[float, float]:
+    """The largest and the smallest combined flux (Σ forward − Σ reverse) of one group."""
+    largest = _solve_for_conv_rxn(
+        ec_model, forward_pos=forward, reverse_neg=reverse, sense="max",
+    )
+    # The smallest combined flux is the largest of the negated combination.
+    smallest = -_solve_for_conv_rxn(
+        ec_model, forward_pos=reverse, reverse_neg=forward, sense="max",
+    )
+    return largest, smallest
+
+
 def _fva_step(arg):
     """Solve max+min objectives for one conv reaction in the worker model.
 
     arg: (conv_id, forward_indices, reverse_indices).
-    Returns: (conv_id, max_vector, min_vector) where vectors have one
-    entry per ec reaction in the worker model.
+    Returns: (conv_id, max_value, min_value), the two combined fluxes of the group.
     """
     assert _WORKER_MODEL is not None
     conv_id, forward, reverse = arg
-    max_vec = _solve_for_conv_rxn(
-        _WORKER_MODEL, forward_pos=forward, reverse_neg=reverse, sense="max",
-    )
-    min_vec = _solve_for_conv_rxn(
-        _WORKER_MODEL, forward_pos=reverse, reverse_neg=forward, sense="max",
-    )
-    return conv_id, max_vec, min_vec
+    return (conv_id, *_group_bounds(_WORKER_MODEL, forward, reverse))
 
 
 # --------------------------------------------------------------------------- #
@@ -132,6 +141,16 @@ def ec_fva(
         original serial path; values >= 2 parallelise via
         ``cobra.util.ProcessPool``, the same pool cobrapy's own
         ``flux_variability_analysis``/``single_reaction_deletion`` use.
+        A script that calls this with more than one worker needs an
+        ``if __name__ == "__main__":`` guard, otherwise a
+        ``RuntimeError`` says so.
+
+    Raises
+    ------
+    ValueError
+        If a reaction of ``model`` is not a canonical group of ``ec_model``.
+    RuntimeError
+        If workers are asked for from a script without an ``if __name__ == "__main__":`` guard.
 
     Returns
     -------
@@ -144,6 +163,15 @@ def ec_fva(
         return pd.DataFrame(columns=["min_flux", "max_flux"])
 
     canonical_ids, group_forward, group_reverse = _list_conv_rxn_groups(ec_model)
+    # The reactions of ``model`` are looked up before the solves, so that a model that the
+    # ec_model is not derived from stops the function here and not after the whole analysis.
+    groups = set(canonical_ids)
+    missing = [r.id for r in model.reactions if r.id not in groups]
+    if missing:
+        raise ValueError(
+            f"{len(missing)} conventional model reaction(s) not present in "
+            f"the ec_model's canonical groups (examples: {missing[:5]})."
+        )
     # Only the reactions of ``model`` are reported, so the enzyme usage reactions and the
     # protein pool exchange are not solved.
     reported = {r.id for r in model.reactions}
@@ -153,12 +181,15 @@ def ec_fva(
     group_reverse = [group_reverse[k] for k in keep]
     n_groups = len(canonical_ids)
 
-    sol_max_all = np.full((n_ec, n_groups), np.nan, dtype=float)
-    sol_min_all = np.full((n_ec, n_groups), np.nan, dtype=float)
+    # Two values per group, the combined flux at its maximum and at its minimum
+    max_values = np.full(n_groups, np.nan, dtype=float)
+    min_values = np.full(n_groups, np.nan, dtype=float)
 
     if n_proc is None:
         n_proc = cobra.Configuration().processes
     n_proc = max(1, int(n_proc))
+    if n_proc > 1:
+        check_main_guard("n_proc > 1")
 
     if n_proc == 1:
         # Serial path (preserves the prior behaviour for backwards-compat).
@@ -168,17 +199,8 @@ def ec_fva(
                 tqdm(canonical_ids, desc="ec_fva", unit="rxn")
             )
         for k, conv_id in iterator:
-            sol_max_all[:, k] = _solve_for_conv_rxn(
-                ec_model,
-                forward_pos=group_forward[k],
-                reverse_neg=group_reverse[k],
-                sense="max",
-            )
-            sol_min_all[:, k] = _solve_for_conv_rxn(
-                ec_model,
-                forward_pos=group_reverse[k],
-                reverse_neg=group_forward[k],
-                sense="max",
+            max_values[k], min_values[k] = _group_bounds(
+                ec_model, group_forward[k], group_reverse[k],
             )
     else:
         # Parallel path via cobra.util.ProcessPool -- the same primitive
@@ -202,14 +224,13 @@ def ec_fva(
                 iterator = tqdm(
                     iterator, total=len(tasks), desc="ec_fva", unit="rxn",
                 )
-            for conv_id, max_vec, min_vec in iterator:
+            for conv_id, max_value, min_value in iterator:
                 k = index_by_id[conv_id]
-                sol_max_all[:, k] = max_vec
-                sol_min_all[:, k] = min_vec
+                max_values[k] = max_value
+                min_values[k] = min_value
 
     return _postprocess(
-        sol_min_all, sol_max_all,
-        canonical_ids, group_forward, group_reverse, model,
+        min_values, max_values, canonical_ids, model,
         flipped=flipped_rxn_ids(ec_model, model),
     )
 
@@ -255,18 +276,16 @@ def _solve_for_conv_rxn(
     forward_pos: list[int],
     reverse_neg: list[int],
     sense: str,
-) -> np.ndarray:
+) -> float:
     """Solve LP with ``forward_pos`` rxns at coeff +1, ``reverse_neg``
     at -1.
 
-    Returns the full ec-rxn flux vector, or all-NaN on infeasibility.
-    Uses ``with ec_model:`` so objective changes are reverted.
+    Returns ``Σ forward_pos − Σ reverse_neg`` of the solution, which is the
+    objective value of this LP, or NaN when the group is empty or the LP is
+    not optimal. Uses ``with ec_model:`` so objective changes are reverted.
     """
-    n = len(ec_model.reactions)
-    out = np.full(n, np.nan, dtype=float)
-
     if not forward_pos and not reverse_neg:
-        return out
+        return math.nan
 
     rxns = list(ec_model.reactions)
     with ec_model:
@@ -279,59 +298,31 @@ def _solve_for_conv_rxn(
         ec_model.objective_direction = sense
         sol = optimize_model(ec_model)
         if sol.status != "optimal":
-            return out
-        for i, rxn in enumerate(rxns):
-            try:
-                out[i] = float(sol.fluxes[rxn.id])
-            except KeyError:
-                out[i] = 0.0
-    return out
+            return math.nan
+        return float(sol.objective_value)
 
 
 def _postprocess(
-    sol_min_all: np.ndarray,
-    sol_max_all: np.ndarray,
+    min_values: np.ndarray,
+    max_values: np.ndarray,
     canonical_ids: list[str],
-    group_forward: list[list[int]],
-    group_reverse: list[list[int]],
     model: "cobra.Model",
     flipped: "set[str] | None" = None,
 ) -> pd.DataFrame:
     """Exact per-conventional-reaction bounds via the diagonal.
 
     For each canonical (conventional) reaction ``k``, its max combined
-    flux is read from column ``k`` of ``sol_max_all`` (the optimum that
-    maximised group ``k``) and its min from column ``k`` of
-    ``sol_min_all`` — combined = ``Σ forward − Σ reverse`` over the
-    group's ec variants. This gives the true per-reaction FVA range,
-    not the outer envelope obtained by nan-reducing each variant across
-    every column and summing.
+    flux is the value of the LP that maximised group ``k`` and its min
+    the value of the LP that minimised it — combined = ``Σ forward −
+    Σ reverse`` over the group's ec variants. This gives the true
+    per-reaction FVA range, not the outer envelope obtained by reducing
+    each variant across every solve and summing. An LP that is not
+    optimal leaves NaN for its group, rather than a silent 0.
     """
-    cid_to_max: dict[str, float] = {}
-    cid_to_min: dict[str, float] = {}
-    for k, cid in enumerate(canonical_ids):
-        fwd = group_forward[k]
-        rev = group_reverse[k]
-        max_vec = sol_max_all[:, k]
-        min_vec = sol_min_all[:, k]
-        # np.sum propagates NaN, so an infeasible LP for column k yields
-        # a NaN combined flux for canonical id k (rather than a silent 0).
-        cid_to_max[cid] = float(
-            np.sum(max_vec[fwd]) - np.sum(max_vec[rev])
-        )
-        cid_to_min[cid] = float(
-            np.sum(min_vec[fwd]) - np.sum(min_vec[rev])
-        )
+    cid_to_max = dict(zip(canonical_ids, (float(v) for v in max_values)))
+    cid_to_min = dict(zip(canonical_ids, (float(v) for v in min_values)))
 
     model_rxn_ids = [r.id for r in model.reactions]
-    missing = [r for r in model_rxn_ids if r not in cid_to_max]
-    if missing:
-        preview = missing[:5]
-        raise ValueError(
-            f"{len(missing)} conventional model reaction(s) not present in "
-            f"the ec_model's canonical groups (examples: {preview})."
-        )
-
     min_flux = np.array(
         [cid_to_min[r] for r in model_rxn_ids], dtype=float,
     )

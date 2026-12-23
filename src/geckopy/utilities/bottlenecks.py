@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from ..ec_model.constants import POOL_EXCHANGE_ID
+from ..ec_model.constants import POOL_EXCHANGE_ID, USAGE_PREFIX
 from raven_toolbox.utils.solver import constraint_shadow_prices, optimize_model
 
 if TYPE_CHECKING:
@@ -62,12 +62,29 @@ def get_enzyme_bottlenecks(
     Raises
     ------
     ValueError
-        If ``fold_change`` is not greater than 1.
+        If ``fold_change`` is not greater than 1, or if an enzyme of ``model.ec.enzymes`` has no ``prot_<id>`` metabolite or no ``usage_prot_<id>`` reaction.
+    NotImplementedError
+        If ``model.ec.gecko_light`` is True.
     RuntimeError
         If the solve status is not optimal.
     """
     if not fold_change > 1:
         raise ValueError(f"fold_change must be greater than 1, got {fold_change!r}")
+    if model.ec.gecko_light:
+        raise NotImplementedError(
+            "get_enzyme_bottlenecks needs a full ecModel, not gecko-light: a light model has no "
+            "prot_<id> metabolite and no usage_prot_<id> reaction per enzyme."
+        )
+    missing = [
+        enz.id for enz in model.enzymes
+        if not model.metabolites.has_id(enz.prot_metabolite_id)
+        or not model.reactions.has_id(f"{USAGE_PREFIX}{enz.id}")
+    ]
+    if missing:
+        raise ValueError(
+            "No prot_<id> metabolite or usage_prot_<id> reaction for the enzymes "
+            f"{', '.join(missing)}; they are made by make_ec_model."
+        )
     sol = optimize_model(model)
     if sol.status != "optimal":
         raise RuntimeError(

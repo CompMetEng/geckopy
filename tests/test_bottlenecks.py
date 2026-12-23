@@ -246,3 +246,64 @@ def test_no_warning_when_an_enzyme_is_at_its_bound(caplog):
     with caplog.at_level("WARNING", logger="geckopy.utilities.bottlenecks"):
         get_enzyme_bottlenecks(_toy())
     assert "no enzyme is at its usage bound" not in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# Models the function cannot rank
+# --------------------------------------------------------------------------- #
+
+def _light_toy():
+    """A light ecModel: the reactions draw on the protein pool directly, so the model has
+    no prot_<id> metabolite and no usage reaction."""
+    model = EcModel("light")
+    mets = {
+        n: cobra.Metabolite(n, compartment="c")
+        for n in ("A_e", "A", "B", "C", "pool")
+    }
+    model.add_metabolites(list(mets.values()))
+
+    def rxn(rid, stoich, lb, ub):
+        r = cobra.Reaction(rid)
+        r.add_metabolites({mets[k]: v for k, v in stoich.items()})
+        r.bounds = (lb, ub)
+        return r
+
+    model.add_reactions([
+        rxn("EX_A", {"A_e": -1.0}, -1e6, 0.0),
+        rxn("TR_A", {"A_e": -1.0, "A": 1.0}, 0.0, 1e6),
+        rxn("001_R1", {"A": -1.0, "B": 1.0, "pool": -0.1}, 0.0, 1000.0),
+        rxn("001_R2", {"B": -1.0, "C": 1.0, "pool": -0.1}, 0.0, 1000.0),
+        rxn("SK_C", {"C": -1.0}, 0.0, 1000.0),
+        rxn("prot_pool_exchange", {"pool": 1.0}, 0.0, 10.0),
+    ])
+    model.objective = "SK_C"
+    model.ec = EcData(
+        rxns=["001_R1", "001_R2"],
+        kcat=np.ones(2),
+        source=[""] * 2,
+        notes=[""] * 2,
+        eccodes=[""] * 2,
+        genes=["g1", "g2"],
+        enzymes=["E1", "E2"],
+        mw=np.full(2, 100.0),
+        sequence=[""] * 2,
+        concs=np.full(2, np.nan),
+        rxn_enz_mat=sparse.identity(2, format="csr"),
+        gecko_light=True,
+    )
+    return model
+
+
+def test_a_light_model_is_refused():
+    """A light model has no prot_<id> constraint and no usage reaction per enzyme."""
+    with pytest.raises(NotImplementedError, match="gecko-light"):
+        get_enzyme_bottlenecks(_light_toy())
+
+
+def test_an_enzyme_without_a_usage_reaction_is_named():
+    """A model whose usage reaction was removed is named in the error, instead of a
+    KeyError from the first enzyme that is read."""
+    model = _toy()
+    model.remove_reactions([model.reactions.usage_prot_E1])
+    with pytest.raises(ValueError, match="E1"):
+        get_enzyme_bottlenecks(model)

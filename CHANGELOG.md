@@ -28,6 +28,10 @@
 * Leave a `dlkcat` or `okp_<method>` file that was gathered for some of the reactions only out of the files that `update_kcat_sources` gathers again, because gathering it reads the prediction of the same job, and give in its note the call that runs the method for all reactions (was: the file was reported as current).
 * Raise a `ValueError` in `kcats_from_homologs` for a `k` that is not a finite whole number of 1 or higher, `True` and `inf` included (was: `k` 0 gave a kcat of NaN, a negative `k` left the least identical homologs out, `True` counted as 1, and a fractional or infinite `k` stopped with a `TypeError` of the slice).
 * Raise a `ValueError` in `write_dlkcat_input` when none of the enzyme and substrate pairs has a protein sequence (was: the rows were written with an empty sequence, which DLKcat cannot use).
+* Raise a `ValueError` in `ec_fva` before the solves when a reaction of `model` is not a reaction group of the ec_model (was: the same error after all solves, so the whole analysis was lost).
+* Raise a `NotImplementedError` in `get_enzyme_bottlenecks` for a gecko-light model, as `enzyme_usage` does (was: a `KeyError` for the first `prot_<id>` constraint).
+* Raise a `ValueError` in `get_enzyme_bottlenecks` that names the enzymes without a `prot_<id>` metabolite or a `usage_prot_<id>` reaction, as `get_enzyme_bottlenecks` of GECKO does (was: a `KeyError` with the identifier alone).
+* Raise a `RuntimeError` in `ec_fva`, `screen_kcat_leverage` and `cmaes_kcat_tuning` when more than one worker is asked for from a script without an `if __name__ == "__main__":` guard, with the guard in the message (was: the workers imported the script again and ran it, which fails or hangs; only on the start methods `spawn` and `forkserver`).
 * Raise a `ValueError` in `kcats_from_ec_tree` for a name in `ec_rxns` that is not in `ec.rxns` (was: the name was ignored).
 * Raise a `ValueError` in `review_assignment` for an `include` name other than `standard-fallback` and `tied-isozymes` (was: the name had no effect).
 
@@ -116,6 +120,8 @@
 * Leave the reactions whose kcat is 0 or NaN out of the report of `review_assignment` (was: a kcat of 0 was reported as `magnitude`, and five or more reactions with a kcat of 0 or NaN also as `repeated-value`).
 * Report `no-ec-evidence` in `review_assignment` for a complete EC number that has no row in the BRENDA statistics (was: only for one with specific-activity rows and no kcat row).
 * Read the column of the standard enzyme in `assign_standard_kcat` without making the reaction by enzyme matrix dense (was: a dense copy of the whole matrix).
+* Keep two numbers per reaction group in `ec_fva`, the combined flux at its maximum and at its minimum, instead of the flux of every ec reaction of every solve (was: two dense matrices of ec reactions by groups, about 0.8 GB for ecYeastGEM, and a lookup of every flux by identifier).
+* State in the docstring of `cmaes_kcat_tuning` and `screen_kcat_leverage` that `forkserver`, the start method of Linux from Python 3.14, pickles `make_anaerobic` and `change_protein_biomass` as `spawn` does (was: POSIX was said to have no such restriction).
 * Say in the docstring of `remove_standard_kcat` that the rows of the standard pseudoenzyme are removed with it, also when they have a tuning status.
 
 ### Tutorials

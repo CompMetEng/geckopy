@@ -44,7 +44,7 @@ ec_model = make_ec_model(model, adapter, uniprot_db=uniprot)
 save_ec_model(ec_model, "ecModel.yml", adapter=adapter)
 ```
 
-The guide covers each step: [Getting started](https://gecko-docs.readthedocs.io/en/latest/guide/getting-started.html), [Building an ecModel](https://gecko-docs.readthedocs.io/en/latest/guide/building-ec-model.html) and [Gathering kcats](https://gecko-docs.readthedocs.io/en/latest/guide/gathering-kcats.html). Every public function is available as `from geckopy import X`; `geckopy.__all__` lists them, and the [API reference](https://gecko-docs.readthedocs.io/en/latest/api/) documents them. The full protocol, with kcat curation, proteomics and Crabtree-effect simulation, is [`tutorials/full_ecModel/protocol.py`](tutorials/full_ecModel/protocol.py). Fitting kcats to measured growth and fluxes is described in [the guide](https://gecko-docs.readthedocs.io/en/latest/guide/evotune.html).
+The guide covers each step: [Build an ecModel](https://gecko-docs.readthedocs.io/en/latest/guide/first-ecmodel.html), [Choose the ecModel structure](https://gecko-docs.readthedocs.io/en/latest/guide/ecmodel-structure.html) and [Choose the kcat sources](https://gecko-docs.readthedocs.io/en/latest/guide/kcat-sources.html). Every public function is available as `from geckopy import X`; `geckopy.__all__` lists them, and the [API reference](https://gecko-docs.readthedocs.io/en/latest/api/) documents them. The full protocol, with kcat curation, proteomics and Crabtree-effect simulation, is [`tutorials/full_ecModel/protocol.py`](tutorials/full_ecModel/protocol.py). Fitting kcats to measured growth and fluxes is described in [the guide](https://gecko-docs.readthedocs.io/en/latest/guide/evotune.html).
 
 ## Documentation and parity with GECKO
 

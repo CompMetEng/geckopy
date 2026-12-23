@@ -657,3 +657,37 @@ def test_empty_first_subsystem_of_a_list_gets_the_standard_kcat(tmp_path):
     model.reactions.get_by_id("missing_r").subsystem = ["", "Alpha"]
     assign_standard_kcat(model, _uniprot([100.0]), threshold=10)
     assert model.ec.kcat[model.ec.rxns.index("missing_r")] == pytest.approx(4.0)
+
+
+def test_the_adapter_of_the_call_is_used(tmp_path):
+    """A model without an adapter: the adapter of the call locates the project and
+    the spontaneous reactions."""
+    adapter = _adapter(tmp_path)
+    model = _build_model_with_pool(
+        adapter,
+        [("r1", [("A", -1.0, "alpha", "c"), ("B", 1.0, "beta", "c")], None)],
+        ec_rxns=[], ec_kcats=[],
+    )
+    model.adapter = None
+    assign_standard_kcat(model, _uniprot([100.0]), adapter=adapter)
+    assert "standard" in model.ec.enzymes
+    assert "usage_prot_standard" in {r.id for r in model.reactions}
+
+
+def test_an_earlier_standard_row_is_removed_without_a_dense_matrix(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path)
+    model = _build_model_with_pool(
+        adapter,
+        [("r1", [("A", -1.0, "alpha", "c"), ("B", 1.0, "beta", "c")], None)],
+        ec_rxns=[], ec_kcats=[],
+    )
+    assign_standard_kcat(model, _uniprot([100.0]))
+    rows = len(model.ec.rxns)
+
+    def no_dense(self, *args, **kwargs):
+        raise AssertionError("a sparse matrix was made dense")
+
+    for name in ("csr_matrix", "csc_matrix", "coo_matrix", "lil_matrix", "dia_matrix"):
+        monkeypatch.setattr(getattr(sparse, name), "toarray", no_dense)
+    assign_standard_kcat(model, _uniprot([100.0]))
+    assert len(model.ec.rxns) == rows

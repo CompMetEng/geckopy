@@ -65,7 +65,7 @@ def set_kcat_for_reactions(
     model
         An EcModel with ec.rxns populated. Mutated in place.
     rxn_ids
-        Reaction identifiers to update.
+        Reaction identifiers to update, or one identifier as a ``str``.
     kcat
         New kcat value(s) in 1/s. Scalar or sequence (see above).
     apply
@@ -87,7 +87,7 @@ def set_kcat_for_reactions(
         If kcat has a length other than 1, ``len(rxn_ids)``, or the
         total number of resolved matches.
     """
-    rxn_ids = list(rxn_ids)
+    rxn_ids = [rxn_ids] if isinstance(rxn_ids, str) else list(rxn_ids)
     if not rxn_ids:
         return []
 

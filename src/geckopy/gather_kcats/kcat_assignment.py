@@ -282,11 +282,13 @@ def _decide(model: "EcModel", adapter: "ModelAdapter", uniprot_db: Optional["Uni
 
     for s, st in enumerate(config.stages, start=1):
         if st.action == "combine":
-            if params is None:
-                params = _combine_params(adapter)
             from .combine_kcats import combine_kcats
 
             lists = {name: load(name) for name in _expand(st.sources, config)}
+            if all(v is None or v.empty for v in lists.values()):
+                continue
+            if params is None:
+                params = _combine_params(adapter)
             index = {r: i for i, r in enumerate(ec.rxns)}
             open_rows = {r for r, k in zip(ec.rxns, ec.kcat) if k == 0}
             lists = {k: v[v["rxn_id"].isin(open_rows)] for k, v in lists.items() if v is not None}
@@ -350,7 +352,7 @@ def _decide(model: "EcModel", adapter: "ModelAdapter", uniprot_db: Optional["Uni
         if uniprot_db is None:
             from ..databases import load_uniprot_tsv
             uniprot_db = load_uniprot_tsv(path / "data" / "uniprot.tsv")
-        assign_standard_kcat(model, uniprot_db)
+        assign_standard_kcat(model, uniprot_db, adapter=adapter)
         extra = len(ec.rxns) - len(stage)
         stage += [""] * extra
         candidates = np.concatenate([candidates, np.zeros(extra, dtype=int)])
@@ -510,7 +512,7 @@ def assign_kcats(
     for f in dataclasses.fields(work.ec):
         setattr(model.ec, f.name, getattr(work.ec, f.name))
     if not model.ec.gecko_light and _STANDARD_NAME in model.ec.enzymes:
-        _add_standard_topology(model)
+        _add_standard_topology(model, adapter)
     apply_kcat_constraints(model)
     return decisions, report
 

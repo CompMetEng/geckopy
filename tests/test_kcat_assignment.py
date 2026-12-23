@@ -614,3 +614,29 @@ def test_the_file_of_a_subset_of_a_job_is_not_gathered_again(tmp_path, monkeypat
     assert "resubmit=True" in out["note"]
     assert submitted == ["KinForm-H"]
     assert (project / "data" / "kcats" / "okp_kinform_h.tsv").read_text(encoding="utf-8") == before
+
+
+def test_the_adapter_of_the_call_is_used_in_every_stage(tmp_path):
+    """A model whose adapter was not set: collect_kcats and assign_kcats use the adapter
+    they are given, the standard stage included."""
+    base, adapter, _ = _project(tmp_path, '[kcat_assignment]\npreset = "gecko_median"\n')
+    uniprot = load_uniprot_tsv(Path(adapter.params.path) / "data" / "uniprot.tsv")
+    kcats_from_brenda(base, adapter=adapter)
+    kcats_from_dlkcat(base, adapter=adapter)
+    base.adapter = None
+    decisions, _ = assign_kcats(base, adapter=adapter, uniprot_db=uniprot, write_report=False)
+    assert "standard" in set(decisions["stage"])
+
+
+def test_a_combine_stage_without_its_source_files_reads_no_parameters(tmp_path, monkeypatch):
+    """The default preset ends in a combine stage on okp. Without okp_kinform_h.tsv there is
+    nothing to combine, and kcatCombineParams.tsv is not fetched."""
+    from geckopy.gather_kcats import kcat_assignment as module
+
+    base, adapter, project = _project(tmp_path, "[kcat_assignment]\nstandard = false\n")
+    shutil.rmtree(project / "data" / "brenda")
+    calls = []
+    monkeypatch.setattr(module, "_combine_params", lambda a: calls.append(a))
+    decisions, report, _ = collect_kcats(base, adapter=adapter, write_report=False)
+    assert calls == []
+    assert "okp_kinform_h" in report["missing"]

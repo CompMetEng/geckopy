@@ -20,6 +20,7 @@ from ..ec_model.pipeline.protein_pool import _resolve_enzyme_compartment_id
 from .kcat_source_format import format_kcat_source, is_standard_source
 
 if TYPE_CHECKING:
+    from ..adapter import ModelAdapter
     from ..databases import UniprotDB
     from ..ec_model.ec_model import EcModel
 
@@ -37,6 +38,7 @@ def assign_standard_kcat(
     *,
     threshold: int = 10,
     fill_zero_kcat: bool = True,
+    adapter: Optional["ModelAdapter"] = None,
 ) -> None:
     """Add a "standard" pseudoenzyme to ``model`` and assign it to
     reactions without enzyme constraints.
@@ -85,8 +87,7 @@ def assign_standard_kcat(
     model
         EcModel with ``model.ec`` already allocated, the protein pool
         machinery already set up (``prot_pool`` metabolite present in
-        the full-model branch), and ``model.adapter`` set.
-        Mutated in place.
+        the full-model branch). Mutated in place.
     uniprot_db
         Pre-loaded UniprotDB; used only for the median MW.
     threshold
@@ -97,15 +98,18 @@ def assign_standard_kcat(
     fill_zero_kcat
         Whether to replace existing 0/NaN ``ec.kcat`` entries with
         the standard kcat.
+    adapter
+        Model adapter (default: ``model.adapter``).
 
     Raises
     ------
     ValueError
-        If ``model.adapter`` is None.
+        If neither ``adapter`` nor ``model.adapter`` is given.
     """
     from ..adapter import resolve_adapter
     adapter = resolve_adapter(
         model,
+        adapter,
         purpose="assign_standard_kcat reads params.enzyme_comp and the "
         "spontaneous-reactions list from the adapter",
     )
@@ -121,10 +125,10 @@ def assign_standard_kcat(
     rxns_missing = _find_reactions_missing_enzyme(model)
 
     custom_ignored = _load_custom_pseudo_rxns(adapter)
-    ignore = _classify_reactions_to_ignore(model, custom_ignored)
+    ignore = _classify_reactions_to_ignore(model, custom_ignored, adapter)
     rxns_missing = [r for r in rxns_missing if r not in ignore]
 
-    _add_standard_pseudoenzyme(model, standard_mw)
+    _add_standard_pseudoenzyme(model, standard_mw, adapter)
     rxns_added = _assign_standard_kcat_to_missing(
         model, rxns_missing, subsystem_kcats, standard_kcat,
     )
@@ -269,7 +273,7 @@ def _detect_transport_reactions(model: "EcModel") -> set[str]:
 
 
 def _classify_reactions_to_ignore(
-    model: "EcModel", custom_rxns: set[str],
+    model: "EcModel", custom_rxns: set[str], adapter: "ModelAdapter",
 ) -> set[str]:
     """Reactions that should not receive the standard pseudoenzyme."""
     ignore: set[str] = set(custom_rxns)
@@ -283,8 +287,7 @@ def _classify_reactions_to_ignore(
 
     ignore.update(_detect_transport_reactions(model))
 
-    if model.adapter is not None:
-        ignore.update(model.adapter.get_spontaneous_reactions(model) or [])
+    ignore.update(adapter.get_spontaneous_reactions(model) or [])
 
     return ignore
 
@@ -315,16 +318,17 @@ def _remove_previous_standard(model: "EcModel") -> None:
         if _STANDARD_NAME in model.ec.enzymes else None
     )
 
-    rxn_enz_dense = (
-        model.ec.rxn_enz_mat.toarray() if std_col is not None else None
-    )
+    has_standard = np.zeros(n, dtype=bool)
+    if std_col is not None:
+        col = model.ec.rxn_enz_mat.tocsc().getcol(std_col)
+        has_standard[col.indices[col.data > 0]] = True
 
     rows_to_remove: list[int] = []
     rows_to_reset: list[int] = []
     for i in range(n):
         if not is_standard_source(model.ec.source[i]):
             continue
-        if std_col is not None and rxn_enz_dense[i, std_col] > 0:
+        if has_standard[i]:
             rows_to_remove.append(i)
         else:
             rows_to_reset.append(i)
@@ -345,7 +349,7 @@ def _remove_previous_standard(model: "EcModel") -> None:
 
 
 def _add_standard_pseudoenzyme(
-    model: "EcModel", standard_mw: float,
+    model: "EcModel", standard_mw: float, adapter: "ModelAdapter",
 ) -> None:
     """Add the standard gene/met/usage rxn (if not already there) and
     extend the ec per-enzyme fields by one entry."""
@@ -353,7 +357,7 @@ def _add_standard_pseudoenzyme(
         return
 
     if not model.ec.gecko_light:
-        _add_standard_topology(model)
+        _add_standard_topology(model, adapter)
 
     model.ec.genes = list(model.ec.genes) + [_STANDARD_NAME]
     model.ec.enzymes = list(model.ec.enzymes) + [_STANDARD_NAME]
@@ -369,11 +373,11 @@ def _add_standard_pseudoenzyme(
     )
 
 
-def _add_standard_topology(model: "EcModel") -> None:
+def _add_standard_topology(model: "EcModel", adapter: "ModelAdapter") -> None:
     """Add ``prot_standard``, ``usage_prot_standard`` and the ``standard``
     gene to the cobra model of a full ecModel."""
     comp_id = _resolve_enzyme_compartment_id(
-        model, model.adapter.params.enzyme_comp
+        model, adapter.params.enzyme_comp
     )
     prot_std = cobra.Metabolite(
         _STANDARD_MET_ID, name=_STANDARD_MET_ID, compartment=comp_id,

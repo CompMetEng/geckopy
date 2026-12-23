@@ -155,3 +155,28 @@ def test_light_isozymes_are_one_reaction():
                 repeat_min=2)
     assert review_assignment(["R2_EXP_1", "R2_EXP_2"], **args) == []
     assert review_assignment(["001_R2", "002_R2"], **args) == []
+
+
+def test_a_reaction_without_a_kcat_is_not_a_finding():
+    """Rows with kcat 0 or NaN have no assignment: they are neither reported nor counted
+    as a repeated value."""
+    ids = [f"r_{i}" for i in range(6)]
+    kcats = np.array([0.0, 0.0, 0.0, 0.0, 0.0, float("nan")])
+    assert review_assignment(ids, kcats, ["brenda"] * 6, ["1.1.1.1"] * 6,
+                             ec_stats={"1.1.1.1": _stats()}, repeat_min=5) == []
+
+
+def test_an_ec_number_without_any_database_row_has_no_evidence():
+    rows = review_assignment(["r_1"], np.array([7.0]), ["brenda"], ["9.9.9.9"],
+                             ec_stats={"1.1.1.1": _stats()})
+    assert "no-ec-evidence" in rows[0].checks
+    # A partial EC number is no claim about a measured EC number.
+    assert review_assignment(["r_1"], np.array([7.0]), ["brenda"], ["9.9.9.-"],
+                             ec_stats={"1.1.1.1": _stats()}) == []
+    # Without a database nothing is flagged.
+    assert review_assignment(["r_1"], np.array([7.0]), ["brenda"], ["9.9.9.9"]) == []
+
+
+def test_an_unknown_include_name_is_an_error():
+    with pytest.raises(ValueError, match="standard-fallback"):
+        review_assignment(["r_1"], np.array([7.0]), ["standard"], ["1.1.1.1"], include=["standard"])

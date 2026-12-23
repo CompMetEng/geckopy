@@ -53,9 +53,12 @@ def assign_standard_kcat(
     standard kcat (median of all non-zero, non-NaN ``model.ec.kcat``
     values, or a per-subsystem median when the subsystem has at least
     ``threshold`` reactions with a real kcat) are computed. Reactions
-    that lack a GPR rule, or have a GPR but no entry in
-    ``model.ec.rxns``, are added to ``model.ec`` with this standard
-    pseudoenzyme. Only the first subsystem of a reaction counts, and
+    that lack a GPR rule, or have a GPR but no enzyme in ``model.ec``
+    (no entry in ``model.ec.rxns``, or only rows without an enzyme, which
+    ``make_ec_model`` writes for a reaction whose genes are all missing from
+    the enzyme data), are added to ``model.ec`` with this standard
+    pseudoenzyme; their rows without an enzyme are removed, so that each of
+    those reactions has one row. Only the first subsystem of a reaction counts, and
     subsystem names that differ only in letter case are one subsystem.
     A reaction with an empty subsystem has none.
 
@@ -128,6 +131,7 @@ def assign_standard_kcat(
     ignore = _classify_reactions_to_ignore(model, custom_ignored, adapter)
     rxns_missing = [r for r in rxns_missing if r not in ignore]
 
+    _remove_rows_without_enzyme(model, rxns_missing)
     _add_standard_pseudoenzyme(model, standard_mw, adapter)
     rxns_added = _assign_standard_kcat_to_missing(
         model, rxns_missing, subsystem_kcats, standard_kcat,
@@ -232,12 +236,39 @@ def _compute_subsystem_kcats(
     }
 
 
+def _rows_without_enzyme(model: "EcModel") -> np.ndarray:
+    """Mask of the rows of ``ec.rxns`` that have no enzyme."""
+    if model.ec.n_rxns == 0:
+        return np.zeros(0, dtype=bool)
+    counts = np.asarray((model.ec.rxn_enz_mat != 0).sum(axis=1)).ravel()
+    return counts == 0
+
+
+def _reactions_without_enzyme_rows(model: "EcModel") -> set[str]:
+    """Reactions all of whose rows in ``ec`` have no enzyme.
+
+    A reaction whose genes are all missing from the enzyme data keeps such a
+    row (``make_ec_model`` reports those genes), and the row carries no
+    protein cost.
+    """
+    empty_rows: dict[str, bool] = {}
+    for ec_id, empty in zip(model.ec.rxns, _rows_without_enzyme(model)):
+        rxn_id = _ec_rxn_to_cobra_id(model, ec_id)
+        empty_rows[rxn_id] = empty_rows.get(rxn_id, True) and bool(empty)
+    return {rxn_id for rxn_id, empty in empty_rows.items() if empty}
+
+
 def _find_reactions_missing_enzyme(model: "EcModel") -> list[str]:
-    """Reactions without GPR, OR with GPR but no entry in ec.rxns."""
+    """Reactions without GPR, OR with GPR but no enzyme in ``ec``.
+
+    A reaction has no enzyme when it has no entry in ``ec.rxns``, or when all
+    its rows there have no enzyme.
+    """
     if model.ec.gecko_light:
         ec_rxn_set = {r[4:] for r in model.ec.rxns}
     else:
         ec_rxn_set = set(model.ec.rxns)
+    without_enzyme = _reactions_without_enzyme_rows(model)
 
     no_gpr: list[str] = []
     has_gpr_no_ec: list[str] = []
@@ -246,9 +277,28 @@ def _find_reactions_missing_enzyme(model: "EcModel") -> list[str]:
             continue
         if not rxn.gene_reaction_rule:
             no_gpr.append(rxn.id)
-        elif rxn.id not in ec_rxn_set:
+        elif rxn.id not in ec_rxn_set or rxn.id in without_enzyme:
             has_gpr_no_ec.append(rxn.id)
     return no_gpr + has_gpr_no_ec
+
+
+def _remove_rows_without_enzyme(model: "EcModel", rxn_ids: list[str]) -> None:
+    """Remove the rows without an enzyme of ``rxn_ids``, so that each of those
+    reactions has one row after the standard pseudoenzyme is assigned."""
+    wanted = set(rxn_ids)
+    drop = np.array([
+        empty and _ec_rxn_to_cobra_id(model, ec_id) in wanted
+        for ec_id, empty in zip(model.ec.rxns, _rows_without_enzyme(model))
+    ], dtype=bool)
+    if not drop.any():
+        return
+    keep = ~drop
+    model.ec.rxns = [r for r, k in zip(model.ec.rxns, keep) if k]
+    model.ec.kcat = model.ec.kcat[keep]
+    model.ec.source = [s for s, k in zip(model.ec.source, keep) if k]
+    model.ec.notes = [n for n, k in zip(model.ec.notes, keep) if k]
+    model.ec.eccodes = [c for c, k in zip(model.ec.eccodes, keep) if k]
+    model.ec.rxn_enz_mat = model.ec.rxn_enz_mat[keep, :].tocsr()
 
 
 def _is_exchange(rxn: cobra.Reaction) -> bool:
@@ -450,10 +500,18 @@ def _assign_standard_kcat_to_missing(
 def _fill_zero_kcats(model: "EcModel", standard_kcat: float) -> list[str]:
     """Replace unset ``ec.kcat`` entries (0 or NaN) with ``standard_kcat``
     and mark their source as 'standard'. Returns the list of rxn IDs
-    filled."""
+    filled.
+
+    A row without an enzyme takes no constraint from a kcat, so it keeps its
+    kcat and its source. Such a row is left for a reaction that the filters of
+    :func:`assign_standard_kcat` keep out of the standard pseudoenzyme, such as
+    a spontaneous one.
+    """
     if model.ec.kcat.size == 0:
         return []
-    unset_mask = (model.ec.kcat == 0) | np.isnan(model.ec.kcat)
+    unset_mask = (
+        ((model.ec.kcat == 0) | np.isnan(model.ec.kcat)) & ~_rows_without_enzyme(model)
+    )
     if not unset_mask.any():
         return []
     model.ec.kcat[unset_mask] = standard_kcat

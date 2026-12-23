@@ -703,3 +703,35 @@ def test_the_enzymes_of_the_result_are_read_from_the_sparse_matrix(tmp_path, mon
         model, desired_growth_rate=500.0, fold_change=10.0, flag=False, verbose=False,
     )
     assert result.enzymes == ["E2"]
+
+
+def test_the_tuning_runs_without_a_cap_by_default(tmp_path):
+    """No cap, as sensitivityTuning.m: the steps continue until the target is
+    reached, however many they are. With this fold change the model needs about
+    1060 steps, more than the 1000 of the earlier cap."""
+    adapter = _adapter(tmp_path, gr_exp=300.0)
+    model = _build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0)
+
+    sensitivity_tuning(model, fold_change=1.002, verbose=False)
+
+    assert model.ec.kcat[0] > 1.002 ** 1000
+    assert model.optimize().objective_value >= 300.0
+
+
+def test_a_cap_stops_the_tuning_and_is_reported(tmp_path, caplog):
+    adapter = _adapter(tmp_path, gr_exp=300.0)
+    model = _build_toy(adapter, initial_kcat=1.0, enzyme_mw=100.0)
+
+    with caplog.at_level(logging.WARNING, logger="geckopy.kcat_tuning.sensitivity_tuning"):
+        sensitivity_tuning(model, fold_change=2.0, max_iterations=2)
+
+    assert model.ec.kcat[0] == pytest.approx(4.0)
+    assert model.optimize().objective_value < 300.0
+    assert "max_iterations" in caplog.text
+
+
+def test_a_cap_below_one_is_refused(tmp_path):
+    adapter = _adapter(tmp_path, gr_exp=300.0)
+    model = _build_toy(adapter)
+    with pytest.raises(ValueError, match="max_iterations"):
+        sensitivity_tuning(model, fold_change=2.0, max_iterations=0)

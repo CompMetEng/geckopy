@@ -82,12 +82,15 @@ def load_pax_db(
     ------
     FileNotFoundError
         If ``path`` does not exist.
+    ValueError
+        If a row has fewer than three columns, or a level that is not a
+        number and not empty, ``NA``, ``na`` or ``NaN`` (read as NaN).
     """
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"paxDB file not found: {path}")
 
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
 
     gene_to_index: dict[str, int] = {}
     for i, name in enumerate(uniprot_db.genes):
@@ -97,17 +100,19 @@ def load_pax_db(
     uniprot_ids: list[str] = []
     abundances: list[float] = []
 
-    for line in text.splitlines():
-        if not line or line.startswith("#"):
+    for number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip() or line.startswith(("#", '"#')):
             continue
         parts = line.split("\t")
-        if len(parts) < 3:
-            continue
-        gene_raw = parts[1].strip()
         try:
-            level = float(parts[2])
-        except ValueError:
-            continue
+            gene_raw = parts[1].strip()
+            cell = parts[2].strip()
+            level = float("nan") if cell.lower() in ("", "na", "nan") else float(cell)
+        except (IndexError, ValueError):
+            raise ValueError(
+                f"{path}: line {number}, {line!r}, does not have three columns with a number in "
+                f"the third. A decimal comma is not accepted."
+            ) from None
         gene_id = _GENE_PREFIX_RE.sub("", gene_raw)
         idx = gene_to_index.get(gene_id)
         if idx is None:

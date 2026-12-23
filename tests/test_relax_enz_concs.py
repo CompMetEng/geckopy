@@ -166,3 +166,22 @@ def test_every_bound_is_restored_when_the_solver_raises(tmp_path, monkeypatch):
     assert model.reactions.usage_prot_E1.upper_bound == 2.0
     assert model.reactions.usage_prot_E2.upper_bound == 2.0
     assert model.reactions.prot_pool_exchange.upper_bound == 1000.0
+
+
+@pytest.mark.parametrize("weight", ["relative", "absolute"])
+def test_an_unlimited_pool_stays_unlimited(tmp_path, weight):
+    # Growth 8 by E2 alone (1 mg per unit): E2 raised from 2 to 8 mg.
+    model = _two_routes(_adapter(tmp_path, gr_exp=8.0), {"E1": 0.0, "E2": 2.0}, pool=float("inf"))
+    result = relax_enz_concs(model, weight=weight)
+    assert result.uniprot_ids == ["E2"]
+    assert model.reactions.usage_prot_E2.upper_bound == pytest.approx(8.0)
+    assert model.reactions.prot_pool_exchange.upper_bound == float("inf")
+
+
+def test_a_lower_growth_bound_above_the_target_is_kept(tmp_path):
+    # Growth is at least 8, which needs 8 mg of E2; the target 5 is below it.
+    model = _two_routes(_adapter(tmp_path, gr_exp=5.0), {"E1": 0.0, "E2": 2.0})
+    model.reactions.biomass.bounds = (8.0, 1000.0)
+    relax_enz_concs(model)
+    assert model.reactions.usage_prot_E2.upper_bound == pytest.approx(8.0)
+    assert model.reactions.biomass.bounds == (8.0, 1000.0)

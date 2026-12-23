@@ -419,3 +419,10 @@ def test_the_documented_tokens_and_empty_cells_stay_missing_values(tmp_path):
     result = load_prot_data(p, [3], filter_data=False)
     assert result.uniprot_ids == ["P1", "P3"]
     np.testing.assert_allclose(result.abundances, [[2.0], [4.0]])
+
+
+@pytest.mark.parametrize("repl_per_cond", [[3], [1, 1]])
+def test_the_columns_of_a_prot_data_source_must_match_the_replicates(repl_per_cond):
+    source = ProtData(uniprot_ids=["P1", "P2"], abundances=np.array([[1.0], [2.0]]))
+    with pytest.raises(ValueError, match="1 column"):
+        load_prot_data(source, repl_per_cond)

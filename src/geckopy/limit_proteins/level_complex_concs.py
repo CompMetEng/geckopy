@@ -225,7 +225,7 @@ def level_complex_abundances(
         for enzyme, copies in members.items():
             level = per_copy * copies
             if enzyme in values and np.isfinite(values[enzyme]) and values[enzyme] > 0:
-                if not np.isclose(values[enzyme], level):
+                if not np.isclose(values[enzyme], level, rtol=1e-5, atol=0.0):
                     result.adjusted.append(enzyme)
                 values[enzyme] = level
             elif fill_missing and values.get(enzyme) != 0:

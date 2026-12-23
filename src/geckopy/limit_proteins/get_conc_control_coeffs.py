@@ -32,12 +32,6 @@ _VERIFY_MIN_FRACTION = 0.5
 # two solves do not differ beyond solver noise.
 _VERIFY_GROWTH_FLOOR = 1e-12
 
-# Solvers we have explicitly confirmed do not expose LP duals at all. Empty: optlang's scipy
-# backend raises on ``dual`` but keeps HiGHS's bound marginals (see
-# :func:`_scipy_upper_marginal`), and any solver whose dual read fails or returns NaN falls
-# back to the finite-difference loop anyway.
-_NO_DUALS_SOLVER_TAGS: tuple[str, ...] = ()
-
 # One-shot info reporting when the shadow-price path is unavailable.
 _FALLBACK_REPORTED: set[str] = set()
 
@@ -121,11 +115,17 @@ def get_conc_control_coeffs(
         If ``method`` is unknown, or if the solve of the model as given is
         not optimal (for example infeasible), as GECKO's
         ``getConcControlCoeffs`` raises ``getConcControlCoeffs:infeasible``.
+    NotImplementedError
+        If the model is a light ecModel, which has no usage reactions.
     """
     if method not in ("finite_difference", "shadow_price"):
         raise ValueError(
             f"get_conc_control_coeffs: method must be 'finite_difference' or "
             f"'shadow_price', got {method!r}"
+        )
+    if model.ec.gecko_light:
+        raise NotImplementedError(
+            "get_conc_control_coeffs requires a full ecModel: a light ecModel has no usage_prot_<id> reactions."
         )
     if proteins is None:
         proteins = list(model.ec.enzymes)
@@ -134,10 +134,7 @@ def get_conc_control_coeffs(
         return np.zeros(0, dtype=bool), np.zeros(0, dtype=float)
     if method == "finite_difference":
         return _finite_difference_coeffs(model, proteins, fold_change, limit)
-    if _solver_supports_duals(model):
-        return _shadow_price_coeffs(model, proteins, limit, fold_change)
-    _report_finite_difference_fallback(model, "does not expose LP duals")
-    return _finite_difference_coeffs(model, proteins, fold_change, limit)
+    return _shadow_price_coeffs(model, proteins, limit, fold_change)
 
 
 def _shadow_price_coeffs(
@@ -328,18 +325,6 @@ def _solution_is_optimal(sol) -> bool:
         return False
     obj = sol.objective_value
     return obj is not None and not np.isnan(obj)
-
-
-def _solver_supports_duals(model: "EcModel") -> bool:
-    """True unless the solver is listed in ``_NO_DUALS_SOLVER_TAGS``.
-
-    glpk/glpk_exact/gurobi/cplex expose variable duals for LP optima and optlang's scipy
-    backend exposes them through :func:`_scipy_upper_marginal`. A solver whose dual read
-    fails is detected per value in :func:`_forward_reduced_cost`, which sends the call to the
-    finite-difference loop.
-    """
-    module = type(model.solver).__module__.lower()
-    return not any(tag in module for tag in _NO_DUALS_SOLVER_TAGS)
 
 
 def _report_finite_difference_fallback(model: "EcModel", reason: str) -> None:

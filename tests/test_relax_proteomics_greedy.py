@@ -161,3 +161,17 @@ def test_the_usage_bounds_are_restored_when_the_solver_raises(monkeypatch):
     monkeypatch.undo()
     after = {r.id: r.upper_bound for r in model.reactions if r.id.startswith("usage_prot_")}
     assert after == before
+
+
+def test_a_model_without_a_solution_relaxes_nothing_and_warns(caplog):
+    """Growth above what the enzymes allow is forced, so there is no optimum to rank enzymes by."""
+    model, _ = _ec_with_tight_concs()
+    model.reactions.R3.lower_bound = 1.0
+    bounds = {r.id: r.bounds for r in model.reactions}
+    with caplog.at_level("WARNING"):
+        result = relax_proteomics_greedy(model, minimal_growth=1.0)
+    assert not result.converged
+    assert result.final_growth == float("-inf")
+    assert result.relaxed == {} and result.trace == []
+    assert {r.id: r.bounds for r in model.reactions} == bounds
+    assert "relax_enz_concs" in caplog.text

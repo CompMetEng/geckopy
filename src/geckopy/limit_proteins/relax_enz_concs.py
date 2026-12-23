@@ -88,6 +88,8 @@ def relax_enz_concs(
 
     Raises
     ------
+    NotImplementedError
+        If the model is a light ecModel, which has no usage reactions.
     ValueError
         If no enzyme is measured, the weighting is unknown, or no
         relaxation of the measured enzymes and the pool reaches
@@ -103,6 +105,10 @@ def relax_enz_concs(
 
     from ..adapter import resolve_gr_exp, resolve_param
 
+    if model.ec.gecko_light:
+        raise NotImplementedError(
+            "relax_enz_concs requires a full ecModel: a light ecModel has no usage_prot_<id> reactions."
+        )
     if weight not in ("relative", "absolute"):
         raise ValueError(f"weight must be 'relative' or 'absolute', not {weight!r}")
     exp_growth = resolve_gr_exp(model, exp_growth, purpose="relax_enz_concs needs `exp_growth`")
@@ -138,7 +144,8 @@ def relax_enz_concs(
         units.append(unit)
 
     pool = model.reactions.get_by_id(POOL_EXCHANGE_ID)
-    pool_cap = pool.upper_bound
+    old_pool_cap = pool.upper_bound
+    pool_cap = min(old_pool_cap, 1000.0)
     old_bio_bounds = bio.bounds
     previous_objective = model.objective.expression
     previous_direction = model.objective.direction
@@ -164,7 +171,7 @@ def relax_enz_concs(
         pool_x = model.problem.Variable("relax_pool", lb=0.0, ub=None)
         pool.upper_bound = 1000.0
         added += [pool_x, model.problem.Constraint(pool.flux_expression - pool_cap * pool_x, ub=pool_cap, name="relax_cap_pool")]
-        bio.bounds = (exp_growth, max(bio.upper_bound, exp_growth))
+        bio.bounds = (max(bio.lower_bound, exp_growth), max(bio.upper_bound, exp_growth))
         model.add_cons_vars(added)
         attached = True
 
@@ -197,7 +204,7 @@ def relax_enz_concs(
                 ids.append(enzymes[i]); old.append(base[i]); new.append(cap)
     pool_fold = float(values.get(pool_x.name, 0.0))
     pool_new = pool_cap * (1 + pool_fold) if pool_fold > 1e-9 else None
-    pool.upper_bound = pool_new if pool_new is not None else pool_cap
+    pool.upper_bound = pool_new if pool_new is not None else old_pool_cap
     logger.info("relax_enz_concs: %d enzymes relaxed%s", len(ids),
                 f", protein pool {pool_cap:g} -> {pool_new:g}" if pool_new is not None else "")
     result = FlexEnzResult(uniprot_ids=ids, old_concs=np.array(old, dtype=float),

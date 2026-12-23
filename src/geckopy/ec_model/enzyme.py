@@ -153,11 +153,16 @@ class Enzyme:
 
         Passing ``np.nan`` returns the enzyme to the shared pool
         (resets the upper-bound constraint set by
-        ``constrain_enz_concs`` to the default 1000).
+        ``constrain_enz_concs`` to the default 1000). A negative value
+        raises ``ValueError`` and changes nothing.
         """
         if self._model.ec.gecko_light:
             raise NotImplementedError(
                 "concentration setter not supported in gecko-light"
+            )
+        if value < 0:
+            raise ValueError(
+                f"The concentration of {self._uniprot} must be 0 or higher, not {value:g}."
             )
         from ..limit_proteins.constrain_enz_concs import constrain_enz_concs
         self._model.ec.concs[self.index] = float(value)

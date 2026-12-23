@@ -37,7 +37,9 @@ def fill_enz_concs(
     Resets ``model.ec.concs`` to all-NaN of length ``n_enzymes``,
     then writes each (uniprot_id, abundance) pair into the slot
     matching ``model.ec.enzymes``. UniProt IDs absent from
-    ``model.ec.enzymes`` are silently ignored. Enzymes absent from
+    ``model.ec.enzymes`` are ignored; when no protein with a value is an
+    enzyme of the model (for example because the ids have an isoform suffix
+    or are gene names), a warning is logged. Enzymes absent from
     ``prot_data`` keep their NaN. A UniProt ID that occurs in several rows
     takes the last measured value: a row without a value (NaN) never
     replaces a measured one, and a warning names the IDs that have
@@ -117,5 +119,12 @@ def fill_enz_concs(
         logger.warning(
             "fill_enz_concs: prot_data has different measured values for %s; "
             "the last row of each is used.", ", ".join(different),
+        )
+    if np.isnan(concs).all():
+        logger.warning(
+            "fill_enz_concs: none of the %d proteins in prot_data is an enzyme of the model with a "
+            "measured value, so all of model.ec.concs is NaN. The protein ids (first: %s) must be "
+            "those in model.ec.enzymes (first: %s).",
+            len(prot_data.uniprot_ids), prot_data.uniprot_ids[0], model.ec.enzymes[0],
         )
     model.ec.concs = concs

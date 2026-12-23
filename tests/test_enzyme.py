@@ -368,3 +368,13 @@ def test_light_kcats_keys_are_prefixed_ec_rxn_ids():
     assert list(enz.kcats) == ["001_R3"]
     model.ec.kcat[model.ec.rxns.index("001_R3")] = 7.5
     assert enz.kcats["001_R3"] == pytest.approx(7.5)
+
+
+def test_a_negative_concentration_changes_nothing():
+    model = _ectestgem_ec_model()
+    enz = model.enzymes.get_by_id("P4")
+    enz.concentration = 0.5
+    with pytest.raises(ValueError, match="P4"):
+        enz.concentration = -1.0
+    assert enz.concentration == 0.5
+    assert enz.upper_bound == 0.5

@@ -162,37 +162,23 @@ def test_first_match_wins_for_duplicate_gene_names(tmp_path):
 # Malformed lines
 # --------------------------------------------------------------------------- #
 
-def test_short_line_skipped(tmp_path):
-    p = tmp_path / "pax.tsv"
-    p.write_text(
-        "# hdr\n"
-        "1\tg1\t1.0\n"
-        "2\tg2\n"   # only 2 cols
-        "3\tg3\t3.0\n",
-        encoding="utf-8",
-    )
-    db = _uniprot([
-        ("P1", "g1", 100.0),
-        ("P2", "g2", 100.0),
-        ("P3", "g3", 100.0),
-    ])
-    out = load_pax_db(p, db)
-    assert out.uniprot_ids == ["P1", "P3"]
+@pytest.mark.parametrize("row", ["2\tg2\t2,5", "2\tg2\t<0.1", "2\tg2"])
+def test_a_row_without_a_number_raises_with_its_line(tmp_path, row):
+    p = tmp_path / "paxDB.tsv"
+    p.write_text(f"# header\n1\tg1\t10\n{row}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="line 3"):
+        load_pax_db(p, _uniprot([("P1", "g1", 100.0), ("P2", "g2", 100.0)]))
 
 
-def test_non_numeric_level_skipped(tmp_path):
-    p = tmp_path / "pax.tsv"
-    p.write_text(
-        "# hdr\n"
-        "1\tg1\t1.0\n"
-        "2\tg2\tNA\n"
-        "3\tg3\t3.0\n",
-        encoding="utf-8",
-    )
-    db = _uniprot([
-        ("P1", "g1", 100.0),
-        ("P2", "g2", 100.0),
-        ("P3", "g3", 100.0),
-    ])
-    out = load_pax_db(p, db)
-    assert out.uniprot_ids == ["P1", "P3"]
+def test_a_level_of_na_is_not_measured(tmp_path):
+    p = tmp_path / "paxDB.tsv"
+    p.write_bytes(b"# header\r\n1\tg1\t10\r\n2\tg2\tNA\r\n\r\n")
+    out = load_pax_db(p, _uniprot([("P1", "g1", 100.0), ("P2", "g2", 100.0)]))
+    np.testing.assert_array_equal(out.abundances, [1000.0, np.nan])
+
+
+def test_a_byte_order_mark_and_a_quoted_header_line_are_no_rows(tmp_path):
+    p = tmp_path / "paxDB.tsv"
+    p.write_text('#id: 1\n"#description: a, b"\n1\tg1\t10\n', encoding="utf-8-sig")
+    out = load_pax_db(p, _uniprot([("P1", "g1", 100.0)]))
+    np.testing.assert_array_equal(out.abundances, [1000.0])

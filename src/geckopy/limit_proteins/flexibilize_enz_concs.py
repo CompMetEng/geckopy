@@ -190,11 +190,17 @@ def flexibilize_enz_concs(
 
     Raises
     ------
+    NotImplementedError
+        If the model is a light ecModel, which has no usage reactions.
     ValueError
         If no enzyme has a measured concentration (nothing to
         flexibilize), or if ``model.adapter`` is None and
         ``exp_growth`` is also None.
     """
+    if model.ec.gecko_light:
+        raise NotImplementedError(
+            "flexibilize_enz_concs requires a full ecModel: a light ecModel has no usage_prot_<id> reactions."
+        )
     from ..adapter import resolve_gr_exp, resolve_param
     exp_growth = resolve_gr_exp(
         model, exp_growth,
@@ -615,7 +621,7 @@ def _unit_scores(
     solver puts the whole price on it), one solve per candidate unit with
     all its caps raised by ``fold_change`` and the pool lifted.
     """
-    from .get_conc_control_coeffs import _solution_is_optimal, _solver_supports_duals
+    from .get_conc_control_coeffs import _solution_is_optimal
 
     scores = np.zeros(len(units))
     sol = optimize_model(model)
@@ -627,17 +633,16 @@ def _unit_scores(
         active = [r for r in reactions if r.upper_bound > 0 and float(sol.fluxes[r.id]) / r.upper_bound > limit]
         if active:
             candidates.append((k, reactions, active))
-    if _solver_supports_duals(model):
-        reduced = sol.reduced_costs
-        needed = [r.id for _, _, active in candidates for r in active]
-        # cobra fills reduced_costs with NaN when the solver exposes no duals
-        if np.isfinite(np.asarray([float(reduced[rid]) for rid in needed])).all():
-            for k, _, active in candidates:
-                scores[k] = sum(abs(float(reduced[r.id])) * r.upper_bound for r in active)
-            scores[scores < 1e-12] = 0.0
-            if (scores > 0).any():
-                return scores
-            scores = np.zeros(len(units))
+    reduced = sol.reduced_costs
+    needed = [r.id for _, _, active in candidates for r in active]
+    # cobra fills reduced_costs with NaN when the solver exposes no duals
+    if np.isfinite(np.asarray([float(reduced[rid]) for rid in needed])).all():
+        for k, _, active in candidates:
+            scores[k] = sum(abs(float(reduced[r.id])) * r.upper_bound for r in active)
+        scores[scores < 1e-12] = 0.0
+        if (scores > 0).any():
+            return scores
+        scores = np.zeros(len(units))
     # No dual identifies a unit (none exposed, or the protein pool binds as
     # well and accounts for the whole price): probe each candidate with the pool
     # lifted, so the probe finds the caps that limit once the pool is relaxed.

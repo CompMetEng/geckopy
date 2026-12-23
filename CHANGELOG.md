@@ -17,6 +17,11 @@
 * Raise `ValueError` with the row and column in `load_prot_data` for a cell that is not a number, `NA`, `na`, `NaN`, `#VALUE!` or empty, and mention decimal commas (was: the cell was read as NaN, so a file with decimal commas gave no measured enzyme).
 * Raise `ValueError` in `cmaes_kcat_tuning` and `tune_prior_penalty_weight` when the screen finds no kcat with an effect, and return an empty mask with a warning from `select_tunable_mask` (was: every kcat became tunable).
 * Raise an error when a value in `model_adapter.toml` has the wrong type, such as text for a number or for true/false (was: converted when possible, so `reviewed = "false"` counted as false and `sigma = true` as 1).
+* Raise a `ValueError` in `load_prot_data` when the abundances of a `ProtData` source have another number of columns than `repl_per_cond` sums to (was: the replicate filters were skipped, or additional columns were ignored).
+* Raise a `ValueError` with the line number in `load_pax_db` for a row with a level that is not a number, such as one with a decimal comma, or with fewer than three columns (was: the row was skipped, which changed the f factor).
+* Return a protein whose level is `NA`, `NaN` or empty with the abundance NaN from `load_pax_db` (was: left out).
+* Raise a `ValueError` in `set_prot_pool_size` for a negative or NaN `p_tot`, `f` or `sigma`, or an infinite value combined with 0 (was: a NaN bound, or an error of cobra for a negative bound).
+* Raise a `NotImplementedError` in `relax_enz_concs`, `flexibilize_enz_concs` and `get_conc_control_coeffs` for a light ecModel, which has no usage reactions (was: a `KeyError`, an empty result and coefficients of 0).
 
 ### Fixes
 
@@ -78,6 +83,12 @@
 * Write `project_format = 4` in the `model_adapter.toml` of `geckopy init`.
 * Write the upgraded ecModel in `geckopy upgrade --apply` before the original is moved to `legacy` (was: after it, so a failed write left no ecModel in `models`).
 * Correct the docstrings of `calculate_f_factor` (a low f over-constrains the model) and `fit_sigma` (the sigma it selects on a growth plateau).
+* Return with a warning, no relaxed enzymes and `converged` False from `relax_proteomics_greedy` for a model without an optimal solution (was: enzymes ranked by the duals of an infeasible problem, or an error of the solver).
+* Accept an infinite bound of `prot_pool_exchange` in `relax_enz_concs` (was: an error).
+* Keep a lower bound of the biomass reaction above `exp_growth` in the calculation of `relax_enz_concs` (was: replaced by `exp_growth`, so the returned model could be infeasible without a message).
+* List a subunit with a small concentration in `adjusted` of `level_complex_concs` and `level_complex_abundances` when its concentration changes (was: left out below about 5e-4 mg/gDCW, because the tolerance was absolute).
+* Log a warning in `fill_enz_concs` when no protein of `prot_data` is an enzyme of the model with a measured value (was: all concentrations became NaN without a message).
+* Leave `model.ec.concs` unchanged when `Enzyme.concentration` is set to a negative value (was: the value was stored before the error).
 
 ### Tutorials
 

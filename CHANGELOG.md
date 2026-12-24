@@ -40,6 +40,7 @@
 
 ### Fixes
 
+* Require raven-toolbox 3.0.0 or newer (was: 3.0.0b3; that specifier also matched the betas, which pip would otherwise have skipped).
 * Maximise the objective in `ec_fseof` and `sensitivity_tuning`, whatever direction the objective of the model has (was: a model whose objective direction is `min` minimised growth and the target, so `ec_fseof` raised "no range to scan" or scanned from a wrong floor, and the tuning ended after one step).
 * Take one identifier as a string for `zero_flux` and `prot_to_ignore` of `sensitivity_tuning` (was: the string was read as a list of its characters, so the reaction or protein was not found).
 * Find the name of a row of a gecko-light model under its base reaction in `annotate_from_model` (was: the `001_` prefix was kept, so every name of such a model was empty).

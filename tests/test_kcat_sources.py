@@ -13,6 +13,7 @@ from geckopy.gather_kcats import (
     ec_rxn_keys,
     kcats_from_brenda,
     kcats_from_dlkcat,
+    kcats_from_ec_tree,
     kcats_from_okp,
     load_kcat_source,
     read_kcat_source,
@@ -159,6 +160,21 @@ def test_matching_rules_and_curated_file(tmp_path):
 ])
 def test_format_number_matches_gecko(value, text):
     assert format_number(value) == text
+
+
+def test_ec_rxns_is_resolved_the_same_way(tmp_path):
+    """Every gatherer takes names, indices or a boolean array, and refuses a selection
+    without a reaction in it."""
+    adapter = _adapter(tmp_path)
+    full = _model(adapter, light=False)
+    mask = np.zeros(len(full.ec.rxns), dtype=bool)
+    gatherers = (kcats_from_brenda, kcats_from_ec_tree, kcats_from_dlkcat, kcats_from_okp)
+    for gather in gatherers:
+        for empty in ([], mask):
+            with pytest.raises(ValueError, match="ec_rxns is empty"):
+                gather(full, ec_rxns=empty, save=False)
+        with pytest.raises(ValueError, match="Not in model.ec.rxns"):
+            gather(full, ec_rxns=["nope"], save=False)
 
 
 def test_kcats_from_dlkcat_and_okp_write_files(tmp_path, monkeypatch):

@@ -36,6 +36,9 @@
 * Raise a `ValueError` in `get_enzyme_bottlenecks` that names the enzymes without a `prot_<id>` metabolite or a `usage_prot_<id>` reaction, as `get_enzyme_bottlenecks` of GECKO does (was: a `KeyError` with the identifier alone).
 * Raise a `RuntimeError` in `ec_fva`, `screen_kcat_leverage` and `cmaes_kcat_tuning` when more than one worker is asked for from a script without an `if __name__ == "__main__":` guard, with the guard in the message (was: the workers imported the script again and ran it, which fails or hangs; only on the start methods `spawn` and `forkserver`).
 * Raise a `ValueError` in `kcats_from_ec_tree` for a name in `ec_rxns` that is not in `ec.rxns` (was: the name was ignored).
+* Raise a `ValueError` in `kcats_from_ec_tree` for an `ec_rxns` that selects no reaction, such as an empty list or a boolean array without a true entry, as `kcats_from_brenda`, `kcats_from_dlkcat` and `kcats_from_okp` do (was: kcats were gathered for no reaction and an empty source file was written).
+* Take `ec_rxns` of `kcats_from_brenda` and `kcats_from_dlkcat` as names, integer indices or a boolean array, as `kcats_from_ec_tree` and `kcats_from_okp` do (was: names only, and an index or a boolean was read as a reaction id, which raised).
+* Take a single name as a string for `ec_rxns` of `kcats_from_ec_tree`, `kcats_from_brenda` and `kcats_from_dlkcat`, as `kcats_from_okp` does (was: the string was split into its letters, which raised as unknown reaction ids).
 * Raise a `ValueError` in `review_assignment` for an `include` name other than `standard-fallback` and `tied-isozymes` (was: the name had no effect).
 
 ### Fixes

@@ -101,16 +101,43 @@ def test_target_reached_by_the_last_allowed_relaxation_converges():
     assert len(result.relaxed) == needed
 
 
-def test_last_relaxation_using_up_the_candidates_returns_not_converged(caplog):
-    """As relaxProteomicsGreedy: no candidate left after the last allowed
+def test_no_limiting_bound_after_the_last_relaxation_returns_not_converged(caplog):
+    """As relaxProteomicsGreedy: no limiting bound left after the last allowed
     relaxation gives converged=False with a warning, not an error."""
     model, _ = _ec_with_tight_concs()
-    only = {model.ec.enzymes[0]}
     with caplog.at_level("WARNING"):
-        result = relax_proteomics_greedy(model, minimal_growth=1e9, enzyme_set=only, max_iterations=1)
+        result = relax_proteomics_greedy(model, minimal_growth=1e9, enzyme_set={"P4"}, max_iterations=1)
     assert not result.converged
-    assert list(result.relaxed) == list(only)
-    assert "No more candidates" in caplog.text
+    assert list(result.relaxed) == ["P4"]
+    assert "no remaining enzyme bound limits growth" in caplog.text
+
+
+def test_an_enzyme_that_does_not_limit_growth_is_not_relaxed(caplog):
+    """P1 carries no flux when R3 is the objective, so its bound does not limit growth."""
+    model, _ = _ec_with_tight_concs()
+    with caplog.at_level("WARNING"):
+        result = relax_proteomics_greedy(model, minimal_growth=1e9, enzyme_set={"P1"})
+    assert result.relaxed == {} and result.trace == []
+    assert not result.converged
+    assert model.enzymes.get_by_id("P1").upper_bound == pytest.approx(1e-6)
+
+
+def test_a_bound_above_the_usage_is_not_relaxed_when_the_pool_limits_growth():
+    """The protein pool limits growth and P4 is used below its bound. The balance of P4 then has
+    the shadow price of its share of the pool, but relaxing P4 does not raise growth."""
+    adapter = ModelAdapter.from_folder(EXAMPLE_DIR)
+    model = make_ec_model(cobra.io.read_sbml_model(str(adapter.params.conv_gem)), adapter)
+    model.ec.kcat[:] = 10.0
+    apply_kcat_constraints(model)
+    model.objective = "R3"
+    model.reactions.prot_pool_exchange.upper_bound = 1e-3
+    pool_limited = model.slim_optimize()
+    usage = model.enzymes.get_by_id("P4").usage_reaction
+    assert usage.flux > 0
+    model.enzymes.get_by_id("P4").upper_bound = 10 * usage.flux
+    result = relax_proteomics_greedy(model, minimal_growth=2 * pool_limited)
+    assert result.relaxed == {}
+    assert result.final_growth == pytest.approx(pool_limited)
 
 
 def test_max_iterations_raises():

@@ -6,10 +6,15 @@ geckopy/experimental/relaxation.py
 (relax_proteomics_greedy), adapted to the new substrate.
 
 Algorithm: while the model can't reach ``minimal_growth``, find
-the enzyme with the largest absolute shadow price among those
-still proteomics-constrained, relax it (set usage upper bound
-back to the unconstrained default), re-solve, repeat. Returns
-the set of relaxed enzymes and a step-by-step trace.
+the still proteomics-constrained enzyme whose bound limits growth
+most, relax it (set usage upper bound back to the unconstrained
+default), re-solve, repeat. The effect of a bound is the reduced
+cost of the usage reaction: the growth that more of the enzyme
+gives, less the growth that its share of the protein pool costs.
+It is computed from the shadow prices. The function stops when no
+bound has a positive effect, because relaxing any of the remaining
+enzymes then does not raise growth. Returns the set of relaxed
+enzymes and a step-by-step trace.
 
 Different relaxation strategy from ``flexibilize_enz_concs``: this
 one is shadow-price-ordered (purely LP-driven, one solve per step)
@@ -80,9 +85,10 @@ def relax_proteomics_greedy(
     max_iterations
         Safety cap on the number of relaxations; raises ``RuntimeError``
         when growth is still below ``minimal_growth`` after that many and
-        candidates remain. When no candidate is left, a warning is logged
-        and the result has ``converged=False``. When the function raises an
-        error, the usage upper bounds of the candidates are restored.
+        the bound of a candidate still limits growth. When no such candidate
+        is left, a warning is logged and the result has ``converged=False``.
+        When the function raises an error, the usage upper bounds of the
+        candidates are restored.
     default_upper_bound
         Value to restore on a relaxed usage reaction. Matches the
         default set by ``add_protein_usage_reactions``.
@@ -92,13 +98,19 @@ def relax_proteomics_greedy(
     GreedyRelaxResult
         ``relaxed`` maps uniprot to the original concentration
         (so the caller can restore if desired); ``trace`` records
-        each step; ``final_growth`` is the objective value reached
+        each step, with the shadow price of ``prot_<id>`` before the
+        relaxation; ``final_growth`` is the objective value reached
         at the last iteration attempted; ``converged`` is True iff
         ``final_growth >= minimal_growth``. A model without an optimal
         solution has no shadow prices to rank the enzymes by: a warning is
         logged, no enzyme is relaxed, ``final_growth`` is ``-inf`` and
         ``converged`` is False. ``relax_enz_concs`` also relaxes the
         enzymes of such a model.
+
+    Notes
+    -----
+    A step can leave growth unchanged when several bounds limit growth at the
+    same time, such as those of the subunits of a complex.
 
     Ported from the legacy geckopy package (Carrasco et al., 2023,
     https://doi.org/10.1128/spectrum.01705-23),
@@ -129,69 +141,73 @@ def _relax_greedy(
     if np.isnan(growth):
         growth = -np.inf
 
-    for it in range(max_iterations):
-        if growth >= minimal_growth:
-            return GreedyRelaxResult(
-                relaxed=relaxed, trace=trace,
-                final_growth=float(growth), converged=True,
-            )
-        if np.isneginf(growth):
-            break
-        if not candidates:
-            logger.warning("No more candidates to relax; stopping")
-            return GreedyRelaxResult(
-                relaxed=relaxed, trace=trace,
-                final_growth=float(growth), converged=False,
-            )
-
-        ordered = sorted(candidates)
-        prices = dict(zip(
-            ordered,
-            constraint_shadow_prices(model, [model.enzymes.get_by_id(u).prot_metabolite_id for u in ordered]),
-        ))
-        target = max(ordered, key=lambda u: abs(prices[u]))
-        enz = model.enzymes.get_by_id(target)
-        original_conc = enz.concentration
-        sp = prices[target]
-
+    target = _most_limiting(model, candidates, growth)
+    while growth < minimal_growth and target is not None and len(trace) < max_iterations:
+        uniprot, price = target
+        enz = model.enzymes.get_by_id(uniprot)
+        relaxed[uniprot] = enz.concentration
         enz.upper_bound = default_upper_bound
-        relaxed[target] = original_conc
-        candidates.discard(target)
+        candidates.discard(uniprot)
 
         new_growth = model.slim_optimize()
         if np.isnan(new_growth):
             new_growth = -np.inf
         trace.append(RelaxationStep(
-            iteration=it,
-            relaxed_uniprot=target,
+            iteration=len(trace),
+            relaxed_uniprot=uniprot,
             growth_before=float(growth),
             growth_after=float(new_growth),
-            shadow_price=float(sp),
+            shadow_price=price,
         ))
         growth = new_growth
+        target = _most_limiting(model, candidates, growth)
 
-    if growth >= minimal_growth:
-        return GreedyRelaxResult(
-            relaxed=relaxed, trace=trace,
-            final_growth=float(growth), converged=True,
-        )
-    no_solution = np.isneginf(growth)
-    if no_solution or not candidates:
-        logger.warning(
-            "relax_proteomics_greedy: the model has no optimal solution, so there are no "
-            "shadow prices to rank the enzymes by. Check the enzyme concentration and "
-            "exchange constraints, or use relax_enz_concs, which also relaxes the enzymes "
-            "of a model without a solution."
-            if no_solution else "No more candidates to relax; stopping"
-        )
-        return GreedyRelaxResult(
-            relaxed=relaxed, trace=trace,
-            final_growth=float(growth), converged=False,
-        )
-    raise RuntimeError(
-        f"Did not converge in {max_iterations} iterations "
-        f"(final growth {growth:.4g} < target {minimal_growth:.4g})"
+    converged = bool(growth >= minimal_growth)
+    if not converged:
+        if np.isneginf(growth):
+            logger.warning(
+                "relax_proteomics_greedy: the model has no optimal solution, so there are no "
+                "shadow prices to rank the enzymes by. Check the enzyme concentration and "
+                "exchange constraints, or use relax_enz_concs, which also relaxes the enzymes "
+                "of a model without a solution."
+            )
+        elif target is None:
+            logger.warning(
+                "relax_proteomics_greedy: no remaining enzyme bound limits growth, so relaxing "
+                "more enzymes does not raise it; stopping at %.4g (target %.4g)",
+                growth, minimal_growth,
+            )
+        else:
+            raise RuntimeError(
+                f"Did not converge in {max_iterations} iterations "
+                f"(final growth {growth:.4g} < target {minimal_growth:.4g})"
+            )
+    return GreedyRelaxResult(
+        relaxed=relaxed, trace=trace, final_growth=float(growth), converged=converged,
     )
+
+
+def _most_limiting(
+    model: "EcModel", candidates: set[str], growth: float,
+) -> Optional[tuple[str, float]]:
+    """Enzyme whose usage bound limits the optimum most, with the shadow price of its protein.
+
+    The effect of a bound is the reduced cost of the usage reaction, which is minus the sum of
+    the shadow prices of its metabolites times their coefficients. None when no bound has a
+    positive effect or the model has no solution.
+    """
+    if not candidates or np.isneginf(growth):
+        return None
+    ordered = sorted(candidates)
+    enzymes = [model.enzymes.get_by_id(u) for u in ordered]
+    usages = [{m.id: c for m, c in enz.usage_reaction.metabolites.items()} for enz in enzymes]
+    ids = sorted(set().union(*usages))
+    price = dict(zip(ids, constraint_shadow_prices(model, ids)))
+    effects = [-sum(c * price[m] for m, c in usage.items()) for usage in usages]
+    best = int(np.argmax(effects))
+    if effects[best] <= 1e-9:
+        return None
+    return ordered[best], float(price[enzymes[best].prot_metabolite_id])
 
 
 def _eligible_enzymes(

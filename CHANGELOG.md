@@ -40,6 +40,8 @@
 * Take `ec_rxns` of `kcats_from_brenda` and `kcats_from_dlkcat` as names, integer indices or a boolean array, as `kcats_from_ec_tree` and `kcats_from_okp` do (was: names only, and an index or a boolean was read as a reaction id, which raised).
 * Take a single name as a string for `ec_rxns` of `kcats_from_ec_tree`, `kcats_from_brenda` and `kcats_from_dlkcat`, as `kcats_from_okp` does (was: the string was split into its letters, which raised as unknown reaction ids).
 * Raise a `ValueError` in `review_assignment` for an `include` name other than `standard-fallback` and `tied-isozymes` (was: the name had no effect).
+* Rank the enzymes in `relax_proteomics_greedy` by the effect of their usage bound on growth, the reduced cost of the usage reaction (was: the largest absolute shadow price of the protein, which an enzyme below its bound also has when the protein pool limits growth) (#94).
+* Stop `relax_proteomics_greedy` with a warning and `converged` False when no remaining enzyme bound limits growth (was: the other enzymes were relaxed one by one, until none was left or `max_iterations` raised an error) (#94).
 
 ### Fixes
 

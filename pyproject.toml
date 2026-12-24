@@ -47,14 +47,12 @@ dependencies = [
     # raven-toolbox provides the underlying model-manipulation primitives geckopy
     # extends, plus the ecModel YAML I/O (raven_toolbox.io.ec_data.EcData and the
     # ec-rxns / ec-enzymes / gecko_light sections in read/write_yaml_model).
-    # >=3.0.0b3: carries raven_toolbox.experiments, the scipy solver support in
+    # >=3.0.0: carries raven_toolbox.experiments, the scipy solver support in
     # raven_toolbox.utils.solver, calculate_mw and met_smiles, which geckopy
     # imports, convert_to_irreversible(..., rxns=...), which make_ec_model needs
     # (#42), and the `equality` option of raven_toolbox.analysis.fseof, which
-    # ec_fseof needs. The "b3" in the
-    # specifier opts pip into matching pre-releases, so no --pre flag is needed
-    # downstream.
-    "raven-toolbox>=3.0.0b3",
+    # ec_fseof needs.
+    "raven-toolbox>=3.0.0",
     "requests>=2.28",
     "ruamel.yaml>=0.17",
     "scipy>=1.10",

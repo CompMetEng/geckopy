@@ -135,7 +135,7 @@
 
 ### Tutorials
 
-* Use the yeast-GEM of its `develop` branch (commit `9ddc715`, to be released as 9.2.0) in `tutorials/full_ecModel`.
+* Use yeast-GEM 9.1.2 in `tutorials/full_ecModel`.
 * Take the anaerobic conditions of `tutorials/full_ecModel` from `data/conditions/anaerobic.yml`, the condition file of yeast-GEM (was: a list of changes in `code/anaerobic.py`).
 * Give the custom kcats of `tutorials/full_ecModel` in `data/kcats/custom.tsv`, the file of the GECKO tutorial, with the curated kcat of `r_0079` (was: `data/customKcats.tsv`, which `assign_kcats` does not read, and a step that set the kcat of `r_0079`).
 * Block both directions of the reactions that the anaerobic condition closes (was: only the forward one, so the `_REV` reaction could still carry flux).

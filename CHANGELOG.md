@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 4.0.0 (2026-12-25)
+
+First stable release of geckopy 4. It requires raven-toolbox 3.0.0. The entries list the changes since 4.0.0b3.
 
 ### Breaking changes
 

@@ -12,7 +12,7 @@
 #
 # **Do not use the ecModel produced here outside this tutorial.**
 # A maintained ecYeastGEM is distributed via
-# https://github.com/SysBioChalmers/yeast-GEM (release 9.2.0+).
+# https://github.com/SysBioChalmers/yeast-GEM (since release 9.1.0).
 
 # %% [markdown]
 # ## Setup
@@ -63,8 +63,7 @@ print(f"Biomass reaction: {params.bio_rxn}")
 
 # %% [markdown]
 # **STEP 9** Load conventional yeast-GEM. `load_conventional_gem`
-# reads the file at `adapter.params.conv_gem`: the develop version of
-# yeast-GEM of 2026-12-19 (commit 9ddc715), which precedes release 9.2.0.
+# reads the file at `adapter.params.conv_gem`: yeast-GEM release 9.1.2.
 
 # %%
 model = load_conventional_gem(adapter)

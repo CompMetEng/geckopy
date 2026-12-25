@@ -36,7 +36,12 @@
 * Raise a `ValueError` in `get_enzyme_bottlenecks` that names the enzymes without a `prot_<id>` metabolite or a `usage_prot_<id>` reaction, as `get_enzyme_bottlenecks` of GECKO does (was: a `KeyError` with the identifier alone).
 * Raise a `RuntimeError` in `ec_fva`, `screen_kcat_leverage` and `cmaes_kcat_tuning` when more than one worker is asked for from a script without an `if __name__ == "__main__":` guard, with the guard in the message (was: the workers imported the script again and ran it, which fails or hangs; only on the start methods `spawn` and `forkserver`).
 * Raise a `ValueError` in `kcats_from_ec_tree` for a name in `ec_rxns` that is not in `ec.rxns` (was: the name was ignored).
+* Raise a `ValueError` in `kcats_from_ec_tree` for an `ec_rxns` that selects no reaction, such as an empty list or a boolean array without a true entry, as `kcats_from_brenda`, `kcats_from_dlkcat` and `kcats_from_okp` do (was: kcats were gathered for no reaction and an empty source file was written).
+* Take `ec_rxns` of `kcats_from_brenda` and `kcats_from_dlkcat` as names, integer indices or a boolean array, as `kcats_from_ec_tree` and `kcats_from_okp` do (was: names only, and an index or a boolean was read as a reaction id, which raised).
+* Take a single name as a string for `ec_rxns` of `kcats_from_ec_tree`, `kcats_from_brenda` and `kcats_from_dlkcat`, as `kcats_from_okp` does (was: the string was split into its letters, which raised as unknown reaction ids).
 * Raise a `ValueError` in `review_assignment` for an `include` name other than `standard-fallback` and `tied-isozymes` (was: the name had no effect).
+* Rank the enzymes in `relax_proteomics_greedy` by the effect of their usage bound on growth, the reduced cost of the usage reaction (was: the largest absolute shadow price of the protein, which an enzyme below its bound also has when the protein pool limits growth) (#94).
+* Stop `relax_proteomics_greedy` with a warning and `converged` False when no remaining enzyme bound limits growth (was: the other enzymes were relaxed one by one, until none was left or `max_iterations` raised an error) (#94).
 
 ### Fixes
 
@@ -130,7 +135,7 @@
 
 ### Tutorials
 
-* Use the yeast-GEM of its `develop` branch (commit `9ddc715`, to be released as 9.2.0) in `tutorials/full_ecModel`.
+* Use yeast-GEM 9.1.2 in `tutorials/full_ecModel`.
 * Take the anaerobic conditions of `tutorials/full_ecModel` from `data/conditions/anaerobic.yml`, the condition file of yeast-GEM (was: a list of changes in `code/anaerobic.py`).
 * Give the custom kcats of `tutorials/full_ecModel` in `data/kcats/custom.tsv`, the file of the GECKO tutorial, with the curated kcat of `r_0079` (was: `data/customKcats.tsv`, which `assign_kcats` does not read, and a step that set the kcat of `r_0079`).
 * Block both directions of the reactions that the anaerobic condition closes (was: only the forward one, so the `_REV` reaction could still carry flux).

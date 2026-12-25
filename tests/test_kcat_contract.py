@@ -115,7 +115,7 @@ def test_ec_tree_rejects_nan_k():
 
 
 def test_kcats_from_ec_tree_subset(tmp_path):
-    """An empty ec_rxns selects no reaction; a reaction named twice gives one row."""
+    """An ec_rxns that selects no reaction raises; a reaction named twice gives one row."""
     model, adapter, _ = _project(tmp_path)
     ecs = sorted({e.strip() for c in model.ec.eccodes for e in str(c or "").split(";") if e.strip()})
     table = pd.DataFrame([(ec, float(i + 1)) for i, ec in enumerate(ecs) for _ in range(2)],
@@ -124,8 +124,13 @@ def test_kcats_from_ec_tree_subset(tmp_path):
     table.attrs["release"] = "BRENDA release test"
     with_ec = [r for r, c in zip(model.ec.rxns, model.ec.eccodes) if str(c or "").strip()]
     assert len(with_ec) >= 2
-    none = kcats_from_ec_tree(model, measurements=table, adapter=adapter, ec_rxns=[], save=False)
-    assert none.empty
+    for empty in ([], np.zeros(len(model.ec.rxns), dtype=bool)):
+        with pytest.raises(ValueError, match="ec_rxns is empty"):
+            kcats_from_ec_tree(model, measurements=table, adapter=adapter, ec_rxns=empty,
+                               save=False)
+    one = kcats_from_ec_tree(model, measurements=table, adapter=adapter, save=False,
+                             ec_rxns=with_ec[0])
+    assert list(one["rxn_id"]) == with_ec[:1]
     twice = kcats_from_ec_tree(model, measurements=table, adapter=adapter, save=False,
                                ec_rxns=[with_ec[0], with_ec[1], with_ec[1]])
     assert list(twice["rxn_id"]) == with_ec[:2]

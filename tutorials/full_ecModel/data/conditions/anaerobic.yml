@@ -1,5 +1,5 @@
 # Anaerobic conditions for yeast-GEM: data/conditions/anaerobic.yml of
-# https://github.com/SysBioChalmers/yeast-GEM (commit 9ddc715, the model of
+# https://github.com/SysBioChalmers/yeast-GEM (release 9.1.2, the model of
 # models/yeast-GEM.yml), with copies: true on the two blocked reactions, so
 # that their copies in an ecModel (_REV, _EXP_<n>) are blocked as well.
 # Applied by code/anaerobicModel_GECKO.m (GECKO, through RAVEN's

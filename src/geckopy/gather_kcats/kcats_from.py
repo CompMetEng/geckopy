@@ -119,8 +119,11 @@ def kcats_from_brenda(
     force_wildcard_level
         Force a minimum wildcard level in the EC numbers.
     ec_rxns
-        ``model.ec.rxns`` to gather kcats for (default: all). With the
-        default ``save_as`` the file then only holds those reactions.
+        ``model.ec.rxns`` to gather kcats for (default: all), as names,
+        integer indices or a boolean array. An unknown name raises a
+        ``ValueError``, and so does a selection without a reaction in it.
+        With the default ``save_as`` the file then only holds those
+        reactions.
     brenda, phyl_dist
         Loaded BRENDA data and KEGG phylogenetic distances (default: loaded
         from the adapter's folders; ``PhylDist.mat`` is downloaded there
@@ -143,7 +146,7 @@ def kcats_from_brenda(
     aggregation = aggregation.lower()
     if aggregation not in ("max", "median"):
         raise ValueError("aggregation must be max or median")
-    ec_rxns = _rxn_subset(ec_rxns)
+    ec_rxns = _named_rxn_subset(model, ec_rxns)
     if save:
         path = kcat_source_file(save_as, model=model, adapter=adapter)  # fails before the matching
         _warn_subset(ec_rxns, model, path)
@@ -223,8 +226,9 @@ def kcats_from_ec_tree(
     ec_rxns
         ``model.ec.rxns`` to estimate kcats for (default: all), as names,
         integer indices or a boolean array; an unknown name raises a
-        ``ValueError``. An empty list selects no reaction. With the default
-        ``save_as`` the file then only holds those reactions.
+        ``ValueError``, and so does a selection without a reaction in it,
+        such as an empty list or a boolean array without a true entry. With
+        the default ``save_as`` the file then only holds those reactions.
     measurements
         BRENDA measurement table (default: ``measurements.tsv`` of the
         adapter's BRENDA folder, see
@@ -245,9 +249,7 @@ def kcats_from_ec_tree(
         ``direction=reverse``.
     """
     adapter = _adapter(model, adapter, "kcats_from_ec_tree needs the BRENDA folder and project folder")
-    ec_rxns = None if ec_rxns is None else list(ec_rxns)
-    if ec_rxns:
-        ec_rxns = _named_rxn_subset(model, ec_rxns)
+    ec_rxns = _named_rxn_subset(model, ec_rxns)
     if save:
         path = kcat_source_file(save_as, model=model, adapter=adapter)  # fails before estimating
         _warn_subset(ec_rxns, model, path)
@@ -327,9 +329,11 @@ def kcats_from_dlkcat(
     wait
         With ``via="okp"``: wait until the job is done.
     ec_rxns
-        ``model.ec.rxns`` to predict for (default: all); needs ``via="okp"``
-        or ``via="docker"``. With ``"okp"`` it is only used when a job is
-        submitted.
+        ``model.ec.rxns`` to predict for (default: all), as names, integer
+        indices or a boolean array; needs ``via="okp"`` or ``via="docker"``.
+        With ``"okp"`` it is only used when a job is submitted. An unknown
+        name raises a ``ValueError``, and so does a selection without a
+        reaction in it.
     save, save_as, adapter
         As in :func:`kcats_from_brenda`.
 
@@ -340,7 +344,7 @@ def kcats_from_dlkcat(
         the kcats were available.
     """
     adapter = _adapter(model, adapter, "kcats_from_dlkcat needs params.path")
-    ec_rxns = _rxn_subset(ec_rxns)
+    ec_rxns = _named_rxn_subset(model, ec_rxns)
     data_dir = Path(adapter.params.path) / "data"
     dlkcat_file = data_dir / "DLKcat.tsv"
     run_file = data_dir / "DLKcat_run.txt"

@@ -133,6 +133,10 @@
 * State in the docstring of `cmaes_kcat_tuning` and `screen_kcat_leverage` that `forkserver`, the start method of Linux from Python 3.14, pickles `make_anaerobic` and `change_protein_biomass` as `spawn` does (was: POSIX was said to have no such restriction).
 * Say in the docstring of `remove_standard_kcat` that the rows of the standard pseudoenzyme are removed with it, also when they have a tuning status.
 
+### Installation
+
+* New: every release has the package `geckopy-<version>-full.zip`, which holds the wheel, the source archive and the BRENDA files, so that geckopy runs without a download once its Python dependencies are installed.
+
 ### Tutorials
 
 * Use yeast-GEM 9.1.2 in `tutorials/full_ecModel`.

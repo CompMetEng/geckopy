@@ -191,15 +191,15 @@ def test_kcats_from_dlkcat_and_okp_write_files(tmp_path, monkeypatch):
     assert meta["generator"].startswith("kcats_from_dlkcat")
     assert set(records["source"]) == {"DLKcat"}
 
-    # A result stored by _fetch_open_kinetics_predictor alone is taken over
-    # when its job is for the method and its predictions are of that method.
+    # A result in the shared files of a geckopy 4 beta is read when its job is
+    # for the method and its predictions are of that method.
     (data / "OKP_job.txt").write_text("jobId: abc123\nmethod: CataPro\n", encoding="utf-8")
     (data / "OKP_output.csv").write_text("placeholder\n", encoding="utf-8")
     okp = _kcat_list(full).assign(source="OKP-CataPro", wildcard_level=np.nan, origin=np.nan)
     monkeypatch.setattr(kcats_from_module, "_parse_okp_output", lambda model, path, **kwargs: okp)
     kcat_list, done = kcats_from_okp(full, method="CataPro", use_stored=True)
     assert done
-    assert (data / "OKP_output_catapro.csv").is_file()
+    assert not list(data.glob("OKP*"))  # the source file is the only copy
     records, meta = read_kcat_source(data / "kcats" / "okp_catapro.tsv")
     assert meta["data"] == "OKP job abc123"
     assert meta["parameters"] == '{"method":"CataPro"}'
@@ -228,28 +228,36 @@ def test_okp_jobs_per_method(tmp_path, monkeypatch):
 
     def fake_submit(model, **kw):
         calls.append(("submit", kw["method"], kw.get("ec_rxns")))
-        (data / "OKP_job.txt").write_text(f"jobId: job-{kw['method']}\nmethod: {kw['method']}\n", encoding="utf-8")
+        (data / "OKP.csv").write_text("input", encoding="utf-8")
         return f"job-{kw['method']}"
 
-    def fake_fetch(model, **kw):
-        calls.append(("fetch", kw["job_id"]))
-        if kw["job_id"] not in finished:
+    def fake_fetch(model, job_id, **kw):
+        calls.append(("fetch", job_id))
+        if job_id not in finished:
             return False, None
-        Path(kw["out_file"]).write_text(results[kw["job_id"]], encoding="utf-8")
-        (data / "OKP_output.csv").write_text(results[kw["job_id"]], encoding="utf-8")
-        return True, _kcat_list(model).assign(source=results[kw["job_id"]], wildcard_level=np.nan, origin=np.nan)
-
-    def fake_parse(model, path, **kwargs):
-        return _kcat_list(model).assign(source=Path(path).read_text(), wildcard_level=np.nan, origin=np.nan)
+        return True, _kcat_list(model).assign(source=results[job_id], wildcard_level=np.nan, origin=np.nan,
+                                              similarity=38.5)
 
     monkeypatch.setattr(kcats_from_module, "_submit_open_kinetics_predictor", fake_submit)
     monkeypatch.setattr(kcats_from_module, "_fetch_open_kinetics_predictor", fake_fetch)
-    monkeypatch.setattr(kcats_from_module, "_parse_okp_output", fake_parse)
 
     assert kcats_from_okp(full, method="CataPro") == (None, False)
+    assert (data / "OKP_job_catapro.txt").is_file()
     assert kcats_from_okp(full, method="UniKP", ec_rxns=["R2"]) == (None, False)
     finished.add("job-CataPro")
-    assert kcats_from_okp(full, method="CataPro")[1]
+    # Without save the job is kept, and its result is fetched again by the next call.
+    assert kcats_from_okp(full, method="CataPro", save=False)[1]
+    assert (data / "OKP_job_catapro.txt").is_file()
+    fetched, _ = kcats_from_okp(full, method="CataPro")
+    # The source file replaces the job, its input and its result.
+    assert [f.name for f in data.glob("OKP*")] == ["OKP_job_unikp.txt"]
+    n_calls = len(calls)
+    for kwargs in ({}, {"use_stored": True}, {"save": False}):
+        read, done = kcats_from_okp(full, method="CataPro", **kwargs)
+        assert done
+        assert list(read["rxn_id"]) == list(fetched["rxn_id"]) and list(read["kcat"]) == list(fetched["kcat"])
+        assert set(read["source"]) == {"OKP-CataPro"} and set(read["similarity"]) == {38.5}
+    assert len(calls) == n_calls
     with pytest.raises(FileNotFoundError):
         kcats_from_okp(full, method="UniKP", use_stored=True)
     assert not (data / "kcats" / "okp_unikp.tsv").exists()
@@ -263,12 +271,12 @@ def test_okp_jobs_per_method(tmp_path, monkeypatch):
     assert meta["parameters"] == '{"ec_rxns":1,"method":"UniKP"}'
     assert meta["data"] == "OKP job job-UniKP"
 
-    # ec_rxns without a new job is an error; a resubmit removes the old result.
+    # ec_rxns without a new job is an error; the source file stays until the new job is done.
     with pytest.raises(ValueError):
         kcats_from_okp(full, method="UniKP", ec_rxns=["R2"])
     finished.discard("job-UniKP")
     assert kcats_from_okp(full, method="UniKP", resubmit=True) == (None, False)
-    assert not (data / "OKP_output_unikp.csv").exists()
+    assert (data / "kcats" / "okp_unikp.tsv").is_file()
     with pytest.raises(FileNotFoundError):
         kcats_from_okp(full, method="UniKP", use_stored=True)
     assert calls[0] == ("submit", "CataPro", None) and calls[2] == ("submit", "UniKP", ["R2"])
@@ -508,7 +516,7 @@ def test_kcats_from_okp_default_method_is_the_configured_method(tmp_path, monkey
         return "job"
 
     monkeypatch.setattr(kcats_from_module, "_submit_open_kinetics_predictor", fake_submit)
-    monkeypatch.setattr(kcats_from_module, "_fetch_open_kinetics_predictor", lambda model, **kw: (False, None))
+    monkeypatch.setattr(kcats_from_module, "_fetch_open_kinetics_predictor", lambda model, job_id, **kw: (False, None))
     assert kcats_from_okp(full, save=False) == (None, False)
     adapter.params.kcat_sources["okp"] = {"method": "UniKP"}
     kcats_from_okp(full, save=False, resubmit=True)
@@ -632,3 +640,50 @@ def test_a_failed_okp_submission_keeps_the_stored_result(tmp_path, monkeypatch):
         kcats_from_okp(full, method="UniKP", resubmit=True)
     assert (data / "OKP_output_unikp.csv").read_text(encoding="utf-8") == "earlier result"
     assert "jobId: old1" in (data / "OKP_job_unikp.txt").read_text(encoding="utf-8")
+
+
+def test_a_source_file_of_another_origin_does_not_replace_an_okp_job(tmp_path, monkeypatch):
+    """dlkcat.tsv of a local DLKcat run, and the file of another method, are not the result of
+    an OKP job for the method: a job is submitted."""
+    full = _model(_adapter(tmp_path), light=False)
+    (tmp_path / "data").mkdir()
+    submitted = []
+    monkeypatch.setattr(kcats_from_module, "_submit_open_kinetics_predictor",
+                        lambda model, **kw: submitted.append(kw["method"]) or "job")
+    monkeypatch.setattr(kcats_from_module, "_fetch_open_kinetics_predictor", lambda model, job_id, **kw: (False, None))
+    kcat_list = _kcat_list(full).assign(source="DLKcat", wildcard_level=np.nan, origin=np.nan)
+    save_kcat_source(full, kcat_list, "dlkcat", generator="kcats_from_dlkcat", parameters={"run": True})
+    kcats_from_okp(full, method="DLKcat", save_as="dlkcat")
+    save_kcat_source(full, kcat_list, "mine", generator="kcats_from_okp", parameters={"method": "UniKP"},
+                     data="OKP job a")
+    kcats_from_okp(full, method="CataPro", save_as="mine")
+    assert submitted == ["DLKcat", "CataPro"]
+
+
+def test_reading_an_okp_source_file_warns_when_the_model_has_changed(tmp_path, monkeypatch, caplog):
+    full = _model(_adapter(tmp_path), light=False)
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(kcats_from_module, "_submit_open_kinetics_predictor", lambda model, **kw: "job")
+    monkeypatch.setattr(kcats_from_module, "_fetch_open_kinetics_predictor", lambda model, job_id, **kw: (
+        True, _kcat_list(model).assign(source="OKP-UniKP", wildcard_level=np.nan, origin=np.nan)))
+    kcats_from_okp(full, method="UniKP")
+    kcats_from_okp(full, method="UniKP")
+    assert "differ from those of the OKP job" not in caplog.text
+    full.ec.sequence[0] = "MKV"
+    kcats_from_okp(full, method="UniKP")
+    assert "differ from those of the OKP job" in caplog.text
+
+
+def test_a_failed_fetch_keeps_the_job(tmp_path, monkeypatch):
+    full = _model(_adapter(tmp_path), light=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "OKP_job_unikp.txt").write_text("jobId: j1\nmethod: UniKP\n", encoding="utf-8")
+
+    def fail(model, job_id, **kw):
+        raise RuntimeError("no connection")
+
+    monkeypatch.setattr(kcats_from_module, "_fetch_open_kinetics_predictor", fail)
+    with pytest.raises(RuntimeError, match="no connection"):
+        kcats_from_okp(full, method="UniKP")
+    assert "jobId: j1" in (data / "OKP_job_unikp.txt").read_text(encoding="utf-8")

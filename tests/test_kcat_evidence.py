@@ -168,6 +168,29 @@ def test_a_tagged_query_result_is_not_a_stored_prediction_of_a_method(tmp_path):
     assert _stored_predictions(tmp_path) == ["UniKP"]
 
 
+def test_upgrade_moves_okp_files_whose_kcats_are_in_a_source_file(tmp_path):
+    from geckopy.upgrade import upgrade_project
+
+    data = tmp_path / "data"
+    (data / "kcats").mkdir(parents=True)
+    (data / "OKP_output_kinform_h.csv").write_text("x\n")
+    (data / "OKP_job_kinform_h.txt").write_text("jobId: a\nmethod: KinForm-H\nresultOf: a\n")
+    (data / "OKP.csv").write_text("x\n")
+    (data / "OKP_output_kinform_h__query.csv").write_text("x\n")
+    (data / "OKP_job_kinform_h__query.txt").write_text("jobId: b\nmethod: KinForm-H\n")
+    (data / "OKP_query_query.csv").write_text("x\n")
+    (data / "OKP_job_unikp.txt").write_text("jobId: c\nmethod: UniKP\n")  # a job that is not fetched
+    (data / "kcats" / "okp_kinform_h.tsv").write_text("x\n")
+    (data / "kcats" / "okp_kinform_h__query.tsv").write_text("x\n")
+    report = upgrade_project(tmp_path)
+    assert list(report.loc[report["step"] == "OKP files", "status"]) == ["to do"]
+    assert (data / "OKP.csv").is_file()
+    upgrade_project(tmp_path, dry_run=False)
+    assert [f.name for f in data.glob("OKP*")] == ["OKP_job_unikp.txt"]
+    assert len(list((tmp_path / "legacy").rglob("OKP*"))) == 6
+    assert "OKP files" not in set(upgrade_project(tmp_path)["step"])
+
+
 def test_scalar_and_numpy_arguments(tmp_path):
     model, adapter, _ = _project(tmp_path)
     i = _rows_with_enzymes(model, 1)[0]

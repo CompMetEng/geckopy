@@ -346,7 +346,7 @@ def test_update_kcat_sources_keeps_the_file_of_an_older_okp_job_outdated(tmp_pat
         submitted.append(kw["method"])
         return f"job{len(submitted)}"
 
-    def fake_fetch(model, **kw):
+    def fake_fetch(model, job_id, **kw):
         rows = pd.DataFrame({
             "rxn_id": [model.ec.rxns[0]], "source": ["OKP-KinForm-H"], "eccode": [""], "substrates": [["m1"]],
             "genes": [[]], "kcat": [5.0], "wildcard_level": [np.nan], "origin": [np.nan],
@@ -372,7 +372,8 @@ def test_update_kcat_sources_keeps_the_file_of_an_older_okp_job_outdated(tmp_pat
 
     # A job file without the record gives a source file without it.
     job = project / "data" / "OKP_job_kinform_h.txt"
-    job.write_text(re.sub(r"^inputs:.*\n", "", job.read_text(encoding="utf-8"), flags=re.MULTILINE), encoding="utf-8")
+    assert not job.exists()
+    job.write_text("jobId: job3\nmethod: KinForm-H\n", encoding="utf-8")
     kcats_from_okp(changed, method="KinForm-H", adapter=adapter)
     assert "# inputs:" not in (project / "data" / "kcats" / "okp_kinform_h.tsv").read_text(encoding="utf-8")
     out = row(changed)
@@ -596,7 +597,7 @@ def test_the_file_of_a_subset_of_a_job_is_not_gathered_again(tmp_path, monkeypat
         submitted.append(kw["method"])
         return f"job{len(submitted)}"
 
-    def fake_fetch(model, **kw):
+    def fake_fetch(model, job_id, **kw):
         rows = pd.DataFrame({
             "rxn_id": [model.ec.rxns[0]], "source": ["OKP-KinForm-H"], "eccode": [""], "substrates": [["m1"]],
             "genes": [[]], "kcat": [5.0], "wildcard_level": [np.nan], "origin": [np.nan],

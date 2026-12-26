@@ -23,7 +23,15 @@ import pandas as pd
 from ..databases import load_brenda_data, load_brenda_measurements, load_dlkcat_ignore_lists, load_phyl_dist
 from .ec_tree import ECTree
 from .fuzzy_kcat_matching import fuzzy_kcat_matching
-from .kcat_sources import format_number, kcat_source_file, kcat_source_inputs, okp_file, save_kcat_source
+from .kcat_sources import (
+    _read_header_lines,
+    format_number,
+    kcat_source_file,
+    kcat_source_inputs,
+    load_kcat_source,
+    okp_file,
+    save_kcat_source,
+)
 from .open_kinetics_predictor.run import _fetch_open_kinetics_predictor, _submit_open_kinetics_predictor
 from .open_kinetics_predictor.parse_output import _parse_okp_output
 from .read_dlkcat_output import _read_dlkcat_output
@@ -403,7 +411,7 @@ def kcats_from_dlkcat(
     return kcat_list, True
 
 
-_JOB_KEYS = ("jobId", "method", "submittedAt", "ecRxns", "inputs", "resultOf")
+_JOB_KEYS = ("jobId", "method", "submittedAt", "ecRxns", "inputs")
 _DATABASE_SOURCES = {"okp-brenda", "okp-sabio-rk", "okp-uniprot"}
 
 
@@ -422,11 +430,10 @@ def _write_job_file(path: Path, job: dict[str, str]) -> None:
                     encoding="utf-8", newline="\n")
 
 
-def _adopt_shared_result(model: "EcModel", data_dir: Path, method: str, job_file: Path, out_file: Path) -> None:
-    """Take over a result that ``_fetch_open_kinetics_predictor`` stored by
-    itself, in ``data/OKP_output.csv`` with ``data/OKP_job.txt``, only when
-    its job is for this method and its predictions are labelled with this
-    method."""
+def _shared_result(model: "EcModel", data_dir: Path, method: str) -> tuple[dict[str, str], Path]:
+    """The job and result that a geckopy 4 beta kept in ``data/OKP_job.txt`` and
+    ``data/OKP_output.csv``, when the job is for this method and the predictions
+    are labelled with this method."""
     shared = data_dir / "OKP_output.csv"
     job = _read_job_file(data_dir / "OKP_job.txt")
     ok = shared.is_file() and "jobId" in job and job.get("method", "").lower() == method.lower()
@@ -436,11 +443,47 @@ def _adopt_shared_result(model: "EcModel", data_dir: Path, method: str, job_file
         ok = bool(predicted) and all(x.lower() == f"okp-{method}".lower() for x in predicted)
     if not ok:
         raise FileNotFoundError(
-            f"No stored OKP result for {method} ({out_file}). Call kcats_from_okp without "
+            f"No stored OKP result for {method} in {data_dir}. Call kcats_from_okp without "
             f"use_stored to submit or fetch a job."
         )
-    shutil.copyfile(shared, out_file)
-    _write_job_file(job_file, {**job, "method": method, "resultOf": job["jobId"]})
+    return job, shared
+
+
+def _is_okp_source_file(path: Path, method: str) -> bool:
+    """Whether a kcat source file holds the result of an OKP job of this method."""
+    if not path.is_file():
+        return False
+    meta = _read_header_lines(path)
+    try:
+        parameters = json.loads(meta.get("parameters") or "{}")
+    except ValueError:
+        return False
+    return (meta.get("data", "").startswith("OKP job ") and isinstance(parameters, dict)
+            and str(parameters.get("method", "")).lower() == method.lower())
+
+
+def _load_okp_source_file(model: "EcModel", path: Path, method: str, adapter: "ModelAdapter") -> pd.DataFrame:
+    """The kcat list of a source file of an OKP job, with a warning when the model has changed since."""
+    kcat_list, _ = load_kcat_source(model, path, adapter=adapter)
+    similarity = kcat_list["detail"].astype(str).str.extract(r"similarity=([^;\s]+)")[0]
+    kcat_list["similarity"] = pd.to_numeric(similarity, errors="coerce")
+    recorded = json.loads(_read_header_lines(path).get("inputs") or "{}")
+    keys = [k for k in _PAIR_INPUTS if k in recorded]
+    current = kcat_source_inputs(model, keys)
+    if any(recorded[k] != current[k] for k in keys):
+        logger.warning("The enzymes, sequences or SMILES of the model differ from those of the OKP job of %s; "
+                       "resubmit=True submits a new job.", path)
+    logger.info("OKP (%s) kcats read from %s; resubmit=True submits a new job.", method, path)
+    return kcat_list
+
+
+def _remove_job_files(data_dir: Path, job: dict[str, str], job_file: Path, out_file: Path, job_tag: str) -> None:
+    """Remove the job, its input and its result, once the source file holds the kcats."""
+    files = [job_file, out_file, data_dir / (f"OKP_query_{job_tag}.csv" if job_tag else "OKP.csv")]
+    if _read_job_file(data_dir / "OKP_job.txt").get("jobId") == job["jobId"]:
+        files += [data_dir / "OKP_job.txt", data_dir / "OKP_output.csv"]
+    for file in files:
+        file.unlink(missing_ok=True)
 
 
 def kcats_from_okp(
@@ -459,14 +502,19 @@ def kcats_from_okp(
     """Gather kcats from OpenKineticsPredictor and keep them as ``okp_<method>.tsv``.
 
     OKP is a web service with a job queue, so this can be called repeatedly:
-    without a job for ``method`` it submits one; with a job it fetches the
-    result, and writes the file once the job is done. The job of a method is
-    kept in ``data/OKP_job_<method>.txt`` and its result in
-    ``data/OKP_output_<method>.csv``. The job file records which job the stored
-    result came from; ``use_stored`` only uses a result of the current job. It
-    also records the enzymes, sequences and SMILES of the model the job was
-    submitted for (see :func:`kcat_source_inputs`), which the header of the
-    source file repeats. An API key is needed.
+
+    1. Without a job and without a source file for ``method``, it submits a job.
+    2. With a job, it fetches the result, and writes the source file once the
+       job is done.
+    3. With a source file and no job, it reads the kcats from the file and
+       submits nothing; ``resubmit`` submits a new job.
+
+    A submitted job is kept in ``data/OKP_job_<method>.txt`` and its input in
+    ``data/OKP.csv``. Both are removed when the source file is written. The
+    header of the source file has the number of the job, and a record of the
+    enzymes, sequences and SMILES of the model the job was submitted for (see
+    :func:`kcat_source_inputs`). An API key is needed to submit a job and to
+    fetch its result.
 
     Parameters
     ----------
@@ -478,33 +526,37 @@ def kcats_from_okp(
     wait
         Wait until the job is done, for at most one hour.
     resubmit
-        Submit a new job even if one exists for this method; its earlier
-        result is removed once the new job is submitted.
+        Submit a new job even if a job or a source file exists for this method.
+        The source file is replaced when the new job is done.
     use_stored
-        Read the stored result of this method's job without contacting OKP.
+        Read the kcats without contacting OKP: from the source file, or from
+        the result ``data/OKP_output_<method>.csv`` that a geckopy 4 beta
+        stored. Raises ``FileNotFoundError`` when there is neither, and while
+        a job is not fetched.
     ec_rxns
         ``model.ec.rxns`` to predict for (default: all), as names, integer
         indices or a boolean array; only used when a job is submitted.
     job_tag
-        Keeps the job, its input and its result apart from the job of the
-        method without a tag: they are read and written as
-        ``data/OKP_job_<method>__<job_tag>.txt``, ``data/OKP_query_<job_tag>.csv``
-        and ``data/OKP_output_<method>__<job_tag>.csv``, and the source file is
+        Keeps the job and its input apart from the job of the method without a
+        tag: they are written as ``data/OKP_job_<method>__<job_tag>.txt`` and
+        ``data/OKP_query_<job_tag>.csv``, and the source file is
         ``okp_<method>__<job_tag>.tsv`` unless ``save_as`` is given. The tag is
         written in lower case, with each run of other characters than letters
         and digits as ``_``; it must have at least one letter or digit. A job for a
-        few reactions with a tag leaves the job and the result of all
+        few reactions with a tag leaves the job and the source file of all
         reactions as they are.
     save, save_as, adapter
         As in :func:`kcats_from_brenda`; ``save_as`` defaults to
         ``okp_<method>``, in lower case, with other characters than letters
-        and digits as ``_``.
+        and digits as ``_``. Without ``save`` the job is kept, so that its
+        result can be fetched again.
 
     Returns
     -------
     (kcat_list, done)
         The kcat list (``None`` while the job is not done), and whether the
-        result was available.
+        result was available. ``genes`` is empty for kcats read from the
+        source file.
     """
     adapter = _adapter(model, adapter, "kcats_from_okp needs params.path")
     if not method:
@@ -527,29 +579,34 @@ def kcats_from_okp(
         name_default = f"okp_{tag}"
     data_dir = Path(adapter.params.path) / "data"
     job_file = data_dir / f"OKP_job_{tag}.txt"
-    out_file = data_dir / f"OKP_output_{tag}.csv"
+    out_file = data_dir / f"OKP_output_{tag}.csv"  # written by the betas of geckopy 4
     name = save_as or name_default
+    path = data_dir / "kcats" / f"{name}.tsv"
     job = _read_job_file(job_file)
-    submitting = not use_stored and (resubmit or "jobId" not in job)
+    has_result = out_file.is_file() and "jobId" in job and job.get("resultOf") == job["jobId"]
+    from_file = "jobId" not in job and not (resubmit and not use_stored) and _is_okp_source_file(path, method)
+    submitting = not use_stored and (resubmit or ("jobId" not in job and not from_file))
     if ec_rxns is not None and not submitting:
         raise ValueError(
-            f"ec_rxns selects the reactions of a new job, but this call submits none (a job for "
-            f"{method} exists; use resubmit=True for a new one)."
+            f"ec_rxns selects the reactions of a new job, but this call submits none (a job or a "
+            f"source file for {method} exists; use resubmit=True for a new job)."
         )
+    if from_file:
+        return _load_okp_source_file(model, path, method, adapter), True
     if save:
         path = kcat_source_file(name, model=model, adapter=adapter)  # fails before submitting
         if submitting and not job_tag:
             _warn_subset(ec_rxns, model, path)
 
-    if use_stored:
-        if "jobId" not in job and not job_tag:
-            _adopt_shared_result(model, data_dir, method, job_file, out_file)
-            job = _read_job_file(job_file)
-        if not out_file.is_file() or job.get("resultOf") != job.get("jobId"):
+    if use_stored and not has_result:
+        if "jobId" in job or job_tag:
             raise FileNotFoundError(
                 f"No stored result of the current {method} job ({job_file}). Call kcats_from_okp "
                 f"without use_stored to fetch it."
             )
+        job, result = _shared_result(model, data_dir, method)
+        kcat_list, done = _parse_okp_output(model, result, data_dir=data_dir), True
+    elif has_result and not submitting:
         kcat_list, done = _parse_okp_output(model, out_file, data_dir=data_dir), True
     else:
         if submitting:
@@ -563,11 +620,7 @@ def kcats_from_okp(
             job["inputs"] = json.dumps(kcat_source_inputs(model, _PAIR_INPUTS), sort_keys=True, separators=(",", ":"))
             _write_job_file(job_file, job)
             out_file.unlink(missing_ok=True)  # the result of the earlier job
-        done, kcat_list = _fetch_open_kinetics_predictor(model, job_id=job["jobId"], wait=wait,
-                                                        adapter=adapter, out_file=out_file)
-        if done:
-            job["resultOf"] = job["jobId"]
-            _write_job_file(job_file, job)
+        done, kcat_list = _fetch_open_kinetics_predictor(model, job["jobId"], wait=wait, adapter=adapter)
 
     if not done:
         logger.info("Call kcats_from_okp(model, method=%r) again later to collect the result.", method)
@@ -583,4 +636,5 @@ def kcats_from_okp(
                                 parameters=parameters, data=f"OKP job {job['jobId']}",
                                 inputs=json.loads(job["inputs"]) if "inputs" in job else None)
         logger.info("OKP (%s) kcats written to %s", method, path)
+        _remove_job_files(data_dir, job, job_file, out_file, job_tag)
     return kcat_list, True

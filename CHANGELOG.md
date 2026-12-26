@@ -25,6 +25,9 @@ First stable release of geckopy 4. It requires raven-toolbox 3.0.0. The entries 
 * Stop `write_dlkcat_input` when no enzyme has a protein sequence
 * Report a source file that covers only some of the reactions as outdated in `update_kcat_sources` (was: current)
 * Gather such a file again for `brenda` and `ec_tree`, and name the call to run for `dlkcat` and `okp_<method>`
+* Keep the kcats of an OKP job only in `data/kcats/okp_<method>.tsv` (was: also in `data/OKP_output_<method>.csv`), and delete the job file and its input when that file is written
+* Read that file in `kcats_from_okp` when no job is waiting; `resubmit=True` submits a new job (was: the result was fetched again)
+* Move the OKP files of the betas to `legacy` in `geckopy upgrade` when their kcats are in `data/kcats`
 
 #### Kcat assignment and tuning
 
@@ -97,7 +100,7 @@ First stable release of geckopy 4. It requires raven-toolbox 3.0.0. The entries 
 * Notice changes of the model in `update_kcat_sources`, from a new `# inputs:` line in the source files
 * Record the enzymes, sequences and SMILES of an OKP job when it is submitted
 * Assign an OKP prediction only to reactions with the enzyme and substrate of the prediction
-* Keep the earlier OKP result until a new job is submitted
+* Keep the earlier OKP kcats until the result of a new job is fetched
 * Keep the earlier `DLKcat.tsv` when a run of DLKcat fails, and leave out enzymes without a sequence
 * Read `DLKcat.tsv` files without a header line
 * Read `measurements.tsv.xz` in `kcats_from_homologs`, and files without a release line or with Windows line ends

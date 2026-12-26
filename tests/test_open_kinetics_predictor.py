@@ -309,7 +309,7 @@ def test_client_methods_no_auth_needed():
 # submit / fetch orchestrators
 # --------------------------------------------------------------------------- #
 
-def test_submit_writes_csv_and_metadata(tmp_path, monkeypatch):
+def test_submit_writes_the_input(tmp_path, monkeypatch):
     adapter = _adapter(tmp_path)
     model = _ec_model(adapter)
     monkeypatch.setenv("OKP_API_KEY", "ak_test")
@@ -322,9 +322,7 @@ def test_submit_writes_csv_and_metadata(tmp_path, monkeypatch):
     assert job_id == "JOB42"
     data_dir = tmp_path / "data"
     assert (data_dir / "OKP.csv").read_text().startswith("Protein Sequence,Substrate")
-    meta = (data_dir / "OKP_job.txt").read_text()
-    assert "jobId: JOB42" in meta
-    assert "method: KinForm-H" in meta
+    assert not (data_dir / "OKP_job.txt").exists()  # kcats_from_okp keeps the job
 
 
 def test_submit_missing_key_raises(tmp_path, monkeypatch):
@@ -339,30 +337,27 @@ def test_fetch_completed_downloads_and_parses(tmp_path, monkeypatch):
     adapter = _adapter(tmp_path)
     model = _ec_model(adapter)
     monkeypatch.setenv("OKP_API_KEY", "ak_test")
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "OKP_job.txt").write_text("jobId: JOB42\nmethod: KinForm-H\n")
     session = _FakeSession([
         ("/status/", _FakeResponse(200, {"status": "Completed"})),
         ("/result/", _FakeResponse(200, text=_OKP_RESULT_CSV)),
     ])
-    done, df = _fetch_open_kinetics_predictor(model, session=session)
+    done, df = _fetch_open_kinetics_predictor(model, "JOB42", session=session)
     assert done is True
     assert len(df) == 3
-    assert (tmp_path / "data" / "OKP_output.csv").is_file()
+    assert any("/result/JOB42/" in url for _, url, _ in session.calls)
+    assert not (tmp_path / "data").exists()  # the result is not stored
 
 
 def test_fetch_running_without_wait_returns_false(tmp_path, monkeypatch):
     adapter = _adapter(tmp_path)
     model = _ec_model(adapter)
     monkeypatch.setenv("OKP_API_KEY", "ak_test")
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "OKP_job.txt").write_text("jobId: JOB42\n")
     session = _FakeSession([
         ("/status/", _FakeResponse(200, {"status": "Processing",
                                          "progress": {"predictionsMade": 0,
                                                       "predictionsTotal": 2}})),
     ])
-    done, df = _fetch_open_kinetics_predictor(model, session=session)
+    done, df = _fetch_open_kinetics_predictor(model, "JOB42", session=session)
     assert done is False
     assert df is None
 
@@ -371,43 +366,9 @@ def test_fetch_failed_raises(tmp_path, monkeypatch):
     adapter = _adapter(tmp_path)
     model = _ec_model(adapter)
     monkeypatch.setenv("OKP_API_KEY", "ak_test")
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "OKP_job.txt").write_text("jobId: JOB42\n")
     session = _FakeSession([("/status/", _FakeResponse(200, {"status": "Failed"}))])
     with pytest.raises(OKPError, match="failed"):
-        _fetch_open_kinetics_predictor(model, session=session)
-
-
-def test_fetch_use_stored_parses_saved_file(tmp_path):
-    adapter = _adapter(tmp_path)
-    model = _ec_model(adapter)
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "OKP_output.csv").write_text(_OKP_RESULT_CSV)
-    done, df = _fetch_open_kinetics_predictor(model, True)
-    assert done is True
-    assert len(df) == 3
-
-
-def test_fetch_use_stored_missing_file_raises(tmp_path):
-    adapter = _adapter(tmp_path)
-    model = _ec_model(adapter)
-    with pytest.raises(FileNotFoundError, match="no stored result"):
-        _fetch_open_kinetics_predictor(model, True)
-
-
-def test_fetch_reads_job_id_from_metadata(tmp_path, monkeypatch):
-    adapter = _adapter(tmp_path)
-    model = _ec_model(adapter)
-    monkeypatch.setenv("OKP_API_KEY", "ak_test")
-    (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "OKP_job.txt").write_text("jobId: FROMFILE\nmethod: KinForm-H\n")
-    session = _FakeSession([
-        ("/status/FROMFILE/", _FakeResponse(200, {"status": "Completed"})),
-        ("/result/FROMFILE/", _FakeResponse(200, text=_OKP_RESULT_CSV)),
-    ])
-    done, df = _fetch_open_kinetics_predictor(model, session=session)
-    assert done is True
-    assert any("FROMFILE" in url for _, url, _ in session.calls)
+        _fetch_open_kinetics_predictor(model, "JOB42", session=session)
 
 
 def test_okp_engine_is_private():

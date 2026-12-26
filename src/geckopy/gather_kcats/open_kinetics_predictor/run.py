@@ -2,11 +2,12 @@
 
 Two entry points mirroring the MATLAB submit/fetchOpenKineticsPredictor:
 
-* ``_submit_open_kinetics_predictor`` builds the input CSV and submits a
-  kcat-prediction job, persisting the job id to ``data/OKP_job.txt``.
+* ``_submit_open_kinetics_predictor`` builds the input CSV, submits a
+  kcat-prediction job and returns its id.
 * ``_fetch_open_kinetics_predictor`` checks status; on completion it
-  downloads ``data/OKP_output.csv`` and parses it into a kcat_list
-  DataFrame. ``use_stored`` re-parses the saved file without an API call.
+  downloads the result and parses it into a kcat_list DataFrame.
+
+``kcats_from_okp`` keeps the job id and writes the kcat source file.
 
 Obtaining an API key (free, no registration):
     1. Open https://predictor.openkinetics.org/api-docs in a browser.
@@ -22,7 +23,6 @@ from __future__ import annotations
 import logging
 import os
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Optional
 
@@ -85,14 +85,12 @@ def _submit_open_kinetics_predictor(
     base_url, session
         For testing / custom deployments.
     job_tag
-        With a tag, the input is ``data/OKP_query_<job_tag>.csv`` and
-        ``data/OKP_job.txt`` is left as it is.
+        With a tag, the input is ``data/OKP_query_<job_tag>.csv``.
 
     Returns
     -------
     str
-        The OKP job id (also written to ``data/OKP_job.txt`` without a
-        ``job_tag``).
+        The OKP job id.
     """
     from ...adapter import resolve_adapter
     adapter = resolve_adapter(
@@ -133,17 +131,14 @@ def _submit_open_kinetics_predictor(
     if not job_id:
         raise OKPError(f"OKP submit returned no jobId: {resp!r}")
 
-    if not job_tag:
-        _write_job_metadata(data_dir / "OKP_job.txt", job_id, method)
     logger.info("Submitted OKP job %s (method: %s).", job_id, method)
     return job_id
 
 
 def _fetch_open_kinetics_predictor(
     model: "EcModel",
-    use_stored: bool = False,
+    job_id: str,
     *,
-    job_id: Optional[str] = None,
     wait: bool = False,
     poll_interval: float = 30.0,
     timeout: float = 3600.0,
@@ -151,7 +146,6 @@ def _fetch_open_kinetics_predictor(
     adapter: Optional["ModelAdapter"] = None,
     base_url: str = _BASE_URL,
     session: Optional[requests.Session] = None,
-    out_file: Optional[str | Path] = None,
 ) -> tuple[bool, Optional[pd.DataFrame]]:
     """Check an OKP job and, when finished, download + parse the result.
 
@@ -159,10 +153,8 @@ def _fetch_open_kinetics_predictor(
     ----------
     model
         EcModel used to map results back to reactions.
-    use_stored
-        If True, skip the API and parse ``data/OKP_output.csv``.
     job_id
-        OKP job id. If omitted, read from ``data/OKP_job.txt``.
+        OKP job id.
     wait
         If True, poll until the job finishes (or ``timeout`` elapses);
         if False, report once and return.
@@ -170,9 +162,6 @@ def _fetch_open_kinetics_predictor(
         Polling cadence and overall deadline (seconds) when ``wait``.
     api_key, adapter, base_url, session
         Key resolution / adapter / testing knobs (see submit).
-    out_file
-        Where the result is stored, and read from with ``use_stored``
-        (default: ``data/OKP_output.csv``).
 
     Returns
     -------
@@ -187,19 +176,7 @@ def _fetch_open_kinetics_predictor(
         model, adapter, purpose="_fetch_open_kinetics_predictor needs params.path",
     )
     data_dir = Path(adapter.params.path) / "data"
-    out_file = Path(out_file) if out_file is not None else data_dir / "OKP_output.csv"
-
-    if use_stored:
-        if not out_file.is_file():
-            raise FileNotFoundError(
-                f"use_stored=True but no stored result at {out_file}. "
-                f"Run _fetch_open_kinetics_predictor(use_stored=False) first."
-            )
-        return True, _parse_okp_output(model, out_file, data_dir=data_dir)
-
     api_key = _resolve_api_key(api_key, adapter)
-    if job_id is None:
-        job_id = _read_job_id(data_dir / "OKP_job.txt")
     client = OKPClient(api_key, base_url=base_url, session=session)
 
     deadline = time.monotonic() + timeout
@@ -209,10 +186,7 @@ def _fetch_open_kinetics_predictor(
 
         if state == "completed":
             csv_text = client.result_csv(job_id)
-            data_dir.mkdir(parents=True, exist_ok=True)
-            out_file.write_text(csv_text, encoding="utf-8")
-            logger.info("OKP job %s completed; result stored at %s.",
-                        job_id, out_file)
+            logger.info("OKP job %s completed.", job_id)
             return True, _parse_okp_output(model, csv_text, data_dir=data_dir)
 
         if state == "failed":
@@ -254,28 +228,6 @@ def _resolve_api_key(api_key: Optional[str], adapter: "ModelAdapter") -> str:
         "No OpenKineticsPredictor API key found. Pass api_key=..., set the "
         "OKP_API_KEY environment variable, or place the key in "
         f"{key_file}. Generate one at https://predictor.openkinetics.org/."
-    )
-
-
-def _read_job_id(meta_file: Path) -> str:
-    if not meta_file.is_file():
-        raise FileNotFoundError(
-            f"No job_id given and no metadata file at {meta_file}. Run "
-            f"_submit_open_kinetics_predictor first, or pass job_id explicitly."
-        )
-    for line in meta_file.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("jobId:"):
-            return stripped.split(":", 1)[1].strip()
-    raise ValueError(f"Could not read a jobId from {meta_file}.")
-
-
-def _write_job_metadata(meta_file: Path, job_id: str, method: str) -> None:
-    meta_file.parent.mkdir(parents=True, exist_ok=True)
-    submitted = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    meta_file.write_text(
-        f"jobId: {job_id}\nmethod: {method}\nsubmittedAt: {submitted}\n",
-        encoding="utf-8",
     )
 
 

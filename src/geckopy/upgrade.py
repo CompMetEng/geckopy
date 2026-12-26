@@ -189,7 +189,9 @@ def upgrade_project(
     2. stored predictions: ``data/DLKcat.tsv`` and stored
        OpenKineticsPredictor results become kcat source files
        (``kcats_from_dlkcat``, ``kcats_from_okp`` with ``use_stored``),
-       without running anything;
+       without running anything. The job, input and result files of an
+       OpenKineticsPredictor job whose source file exists are moved to
+       ``legacy``;
     3. saved ecModels: ``models/*.yml`` ecModels made with GECKO 3 get their
        protein reactions turned forward (:func:`upgrade_ec_model`);
     4. ``project_format = 4`` in ``model_adapter.toml``;
@@ -220,10 +222,14 @@ def upgrade_project(
     toml = project / "model_adapter.toml"
     rows: list[tuple[str, str, str]] = []
 
-    def keep_original(path: Path) -> None:
+    def keep_original(path: Path, copy: bool = False) -> Path:
         target = legacy / path.relative_to(project)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(path), target)
+        if copy:
+            shutil.copy2(path, target)
+        else:
+            shutil.move(str(path), target)
+        return target
 
     adapter = None
     if not toml.is_file():
@@ -255,6 +261,9 @@ def upgrade_project(
             from .gather_kcats import kcats_from_dlkcat, kcats_from_okp
 
             for name in stored:
+                # kcats_from_okp removes the files of a job once it has written the source file.
+                files = [] if name == "dlkcat" else _okp_result_files(project, name)
+                copies = [keep_original(file, copy=True) for file in files]
                 try:
                     if name == "dlkcat":
                         kcats_from_dlkcat(ec_model, adapter=adapter)
@@ -263,6 +272,16 @@ def upgrade_project(
                     rows.append(("predictions", status, f"stored predictions -> data/kcats: {name}"))
                 except Exception as err:  # one failing source does not stop the others
                     rows.append(("predictions", "failed", f"{name}: {err}"))
+                    for file in copies:
+                        file.unlink()
+
+    converted = _converted_okp_files(project)
+    if converted:
+        if apply:
+            for file in converted:
+                keep_original(file)
+        rows.append(("OKP files", status, "job, input and result files whose kcats are in data/kcats -> legacy: "
+                     + ", ".join(file.name for file in converted)))
 
     for path in sorted((project / "models").glob("*.yml")):
         if "prot_pool" not in path.read_text(encoding="utf-8", errors="ignore"):
@@ -317,25 +336,64 @@ def upgrade_project(
     return report
 
 
-def _stored_predictions(project: Path) -> list[str]:
-    """Stored predictions without a source file: ``dlkcat`` and OKP methods."""
-    from .gather_kcats.kcat_assignment import okp_file
-
+def _okp_results(project: Path) -> list[tuple[Path, Path, str]]:
+    """The stored OKP results of a project: result file, job file and method."""
     data = project / "data"
     found = []
-    if (data / "DLKcat.tsv").is_file() and not (data / "kcats" / "dlkcat.tsv").exists():
-        found.append("dlkcat")
     for out in sorted(data.glob("OKP_output*.csv")):
-        if "__" in out.stem:
-            continue  # the result of a tagged query (kcats_from_okp job_tag)
         job = data / ("OKP_job.txt" if out.name == "OKP_output.csv"
                       else "OKP_job_" + out.stem[len("OKP_output_"):] + ".txt")
         if not job.is_file():
             continue
         m = re.search(r"(?m)^method:\s*(\S+)", job.read_text(encoding="utf-8"))
-        if m and not (data / "kcats" / f"{okp_file(m.group(1))}.tsv").exists() and m.group(1) not in found:
-            found.append(m.group(1))
+        if m:
+            found.append((out, job, m.group(1)))
     return found
+
+
+def _okp_source_file(project: Path, out: Path, method: str) -> Path:
+    """The kcat source file of a stored OKP result."""
+    from .gather_kcats.kcat_assignment import okp_file
+
+    name = okp_file(method)
+    if "__" in out.stem:  # the result of a query with a job_tag
+        name += "__" + out.stem.split("__", 1)[1]
+    return project / "data" / "kcats" / f"{name}.tsv"
+
+
+def _stored_predictions(project: Path) -> list[str]:
+    """Stored predictions without a source file: ``dlkcat`` and OKP methods."""
+    data = project / "data"
+    found = []
+    if (data / "DLKcat.tsv").is_file() and not (data / "kcats" / "dlkcat.tsv").exists():
+        found.append("dlkcat")
+    for out, _, method in _okp_results(project):
+        if "__" in out.stem:
+            continue  # the result of a tagged query (kcats_from_okp job_tag)
+        if not _okp_source_file(project, out, method).exists() and method not in found:
+            found.append(method)
+    return found
+
+
+def _okp_result_files(project: Path, method: str) -> list[Path]:
+    """The files of the stored OKP results of a method, without the tagged queries."""
+    files = [f for out, job, m in _okp_results(project) if m == method and "__" not in out.stem for f in (out, job)]
+    job_input = project / "data" / "OKP.csv"
+    if files and job_input.is_file():
+        files.append(job_input)
+    return files
+
+
+def _converted_okp_files(project: Path) -> list[Path]:
+    """The files of the stored OKP results whose kcats are in a source file."""
+    data = project / "data"
+    files = [f for out, job, method in _okp_results(project)
+             if _okp_source_file(project, out, method).exists() for f in (out, job)]
+    if files:
+        tags = {f.stem.split("__", 1)[1] for f in files if "__" in f.stem}
+        inputs = [data / "OKP.csv", *(data / f"OKP_query_{tag}.csv" for tag in sorted(tags))]
+        files += [f for f in inputs if f.is_file()]
+    return files
 
 
 def _apply_custom_kcats(

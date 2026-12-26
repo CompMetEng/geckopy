@@ -42,6 +42,9 @@
 * Raise a `ValueError` in `review_assignment` for an `include` name other than `standard-fallback` and `tied-isozymes` (was: the name had no effect).
 * Rank the enzymes in `relax_proteomics_greedy` by the effect of their usage bound on growth, the reduced cost of the usage reaction (was: the largest absolute shadow price of the protein, which an enzyme below its bound also has when the protein pool limits growth) (#94).
 * Stop `relax_proteomics_greedy` with a warning and `converged` False when no remaining enzyme bound limits growth (was: the other enzymes were relaxed one by one, until none was left or `max_iterations` raised an error) (#94).
+* Keep the kcats of an OpenKineticsPredictor job only in `data/kcats/okp_<method>.tsv`; `kcats_from_okp` removes the job and its input when it writes that file (was: `OKP_job_<method>.txt`, `OKP.csv` and `OKP_output_<method>.csv` stayed in `data/`).
+* Read `data/kcats/okp_<method>.tsv` in `kcats_from_okp` when no job is waiting; `resubmit=True` submits a new job (was: the result was fetched again).
+* Move the job, input and result files of earlier versions to `legacy` in `geckopy upgrade` when their kcats are in `data/kcats`.
 
 ### Fixes
 
